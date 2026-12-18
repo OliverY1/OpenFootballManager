@@ -108,11 +108,11 @@ Saves and preferences are stored in `%APPDATA%\Open Football Manager\saves\` (or
 
 For 64-bit Linux (built on Ubuntu 22.04; works on most current distributions). Download one of these from the v1.2.0 release:
 
-- **AppImage**: `Open-Football-Manager-1.2.0-linux-*.AppImage`, a single file that runs without installing:
+- **AppImage**: `Open-Football-Manager-1.2.0-linux-x86_64.AppImage`, a single file that runs without installing:
 
   ```bash
-  chmod +x Open-Football-Manager-1.2.0-linux-*.AppImage
-  ./Open-Football-Manager-1.2.0-linux-*.AppImage
+  chmod +x Open-Football-Manager-1.2.0-linux-x86_64.AppImage
+  ./Open-Football-Manager-1.2.0-linux-x86_64.AppImage
   ```
 
   AppImages need FUSE 2. If it doesn't start, install it (`sudo apt install libfuse2t64` on Ubuntu 24.04, `libfuse2` on 22.04) or run it with `--appimage-extract-and-run`.
@@ -121,7 +121,7 @@ For 64-bit Linux (built on Ubuntu 22.04; works on most current distributions). D
 
   ```bash
   tar -xzf Open-Football-Manager-1.2.0-linux-x64.tar.gz
-  ./open-football-manager-app-1.2.0/open-football-manager-app
+  ./Open-Football-Manager-1.2.0-linux-x64/open-football-manager-app
   ```
 
 On systems that restrict Chromium's sandbox (for example Ubuntu 24.04), the app starts without it automatically.
