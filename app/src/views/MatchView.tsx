@@ -978,7 +978,9 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
     const hS = buildSeries('Home');
     const aS = buildSeries('Away');
     const maxXg = Math.max(1.5, hS.total, aS.total) * 1.15;
-    const maxMin = snap.went_to_extra_time || snap.minute > 95 ? 125 : 95;
+    // Only stretch the axis to 120' when the tie actually went to extra time; long stoppage time just extends it a little
+    const isExtraTime = !!snap.went_to_extra_time;
+    const maxMin = isExtraTime ? 125 : Math.max(95, snap.minute);
     const toX = (m: number) => 24 + (Math.min(maxMin, m) / maxMin) * 260;
     const toY = (v: number) => 96 - (v / maxXg) * 80;
     const pathOf = (pts: { m: number; xg: number }[]) =>
@@ -997,7 +999,7 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
         <svg viewBox="0 0 295 110" className="w-full h-28">
           <line x1="24" y1="96" x2="284" y2="96" stroke="#2f3440" strokeWidth="1" />
           <line x1={toX(45)} y1="12" x2={toX(45)} y2="96" stroke="#262a33" strokeDasharray="3 3" />
-          {maxMin > 95 && (
+          {isExtraTime && (
             <line x1={toX(90)} y1="12" x2={toX(90)} y2="96" stroke="#262a33" strokeDasharray="3 3" />
           )}
           <path d={pathOf(hS.pts)} fill="none" stroke="#eceef2" strokeWidth="2" />
@@ -1011,7 +1013,7 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
           <text x="24" y="107" fill="#666e7d" fontSize="8">0'</text>
           <text x={toX(45) - 6} y="107" fill="#666e7d" fontSize="8">45'</text>
           <text x={toX(90) - 8} y="107" fill="#666e7d" fontSize="8">90'</text>
-          {maxMin > 95 && (
+          {isExtraTime && (
             <text x={toX(120) - 10} y="107" fill="#666e7d" fontSize="8">120'</text>
           )}
         </svg>

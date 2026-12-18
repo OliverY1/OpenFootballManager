@@ -107,7 +107,7 @@ export default function App() {
   const [activeSlot, setActiveSlot] = useState<string | null>(null);
   const [bridgeEpoch, setBridgeEpoch] = useState<number>(0);
   const [activePackId, setActivePackId] = useState<string>('default_world');
-  const [engineVersion, setEngineVersion] = useState<string>('1.0.1');
+  const [engineVersion, setEngineVersion] = useState<string>('1.2.0');
   const [clubsMap, setClubsMap] = useState<
     Record<string, { short_name: string; primary_color: string; secondary_color: string }>
   >({});
@@ -266,7 +266,9 @@ export default function App() {
 
   const showToast = (msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3200);
+    // Longer messages stay up a little longer so they can actually be read
+    const ttl = Math.min(9000, Math.max(3200, msg.length * 55));
+    window.setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), ttl);
   };
 
   const loadClubsVisuals = (packId: string) => {
@@ -349,6 +351,7 @@ export default function App() {
 
   const navigate = async (nextTab: string) => {
     const t = nextTab as Tab;
+    setToast('');
     setTab(t);
     try {
       if (t === 'dashboard') {
@@ -396,7 +399,40 @@ export default function App() {
     }
   };
 
+  // Flags a goalkeeper played outfield or an outfielder in goal before kickoff (warning, not a block)
+  const lineupKickoffWarning = async (): Promise<string | null> => {
+    try {
+      const [sq, tac] = await Promise.all([
+        rpc<{ players: SquadPlayerRow[] }>('get_squad'),
+        rpc<{ tactics: TeamTactics }>('get_tactics'),
+      ]);
+      const byId = new Map(sq.players.map((p) => [p.id, p]));
+      const issues: string[] = [];
+      for (const slot of tac.tactics.slots) {
+        const pl = slot.player_id ? byId.get(slot.player_id) : undefined;
+        if (!pl) continue;
+        const slotIsGk = slot.slot_index === 0 || slot.position === 'GK';
+        const playerIsGk = pl.position === 'GK';
+        if (slotIsGk && !playerIsGk) {
+          issues.push(`${pl.name} (${pl.position}) is selected in goal.`);
+        } else if (!slotIsGk && playerIsGk) {
+          issues.push(`Goalkeeper ${pl.name} is selected in an outfield slot (${slot.label || slot.position}).`);
+        }
+      }
+      return issues.length > 0 ? issues.join('\n') : null;
+    } catch {
+      return null;
+    }
+  };
+
   const startNextMatch = async () => {
+    const warning = await lineupKickoffWarning();
+    if (
+      warning &&
+      !window.confirm(`${warning}\n\nKick off with this lineup anyway? Choose Cancel to fix it in Tactics.`)
+    ) {
+      return;
+    }
     try {
       const init = await rpc<MatchInitData>('start_next_match');
       setMatchInit(init);
@@ -432,6 +468,10 @@ export default function App() {
 
   const executeSave = async () => {
     if (!dashboard || savingCareer) return;
+    if (saveSlotName.length > 0 && saveSlotName.trim() === '') {
+      setSaveModalError('Save slot name cannot be blank. Enter a name or clear the field to use the default.');
+      return;
+    }
     const rawSlot = saveSlotName.trim() || activeSlot || defaultSlotForDash(dashboard);
     setSavingCareer(true);
     setSaveModalError('');
@@ -647,7 +687,13 @@ export default function App() {
               </span>
             </div>
             <div className="text-xs text-[#b4bcc9] font-mono-num truncate mt-1">
-              {dashboard.competition_name} ({dashboard.season}) • MD {dashboard.current_matchday} •{' '}
+              {dashboard.competition_name} ({dashboard.season}) •{' '}
+              {dashboard.next_fixture?.is_knockout
+                ? `${dashboard.cup_name || 'Cup'}${
+                    dashboard.next_fixture.round_label ? ` ${dashboard.next_fixture.round_label}` : ''
+                  }`
+                : `MD ${dashboard.current_matchday}`}{' '}
+              •{' '}
               {dashboard.current_date}
               {activeSlot && <span className="text-[#848d9e]"> • {activeSlot}</span>}
             </div>
@@ -656,14 +702,6 @@ export default function App() {
 
         {/* Right Telemetry + Anchored Continue / Matchday Trigger */}
         <div className="flex items-stretch shrink-0">
-          {toast && (
-            <div
-              title={toast}
-              className="self-center mr-3 px-3 py-1.5 bg-[#1b2029] border border-[#323946] rounded-[3px] text-[#eef1f5] text-xs font-medium max-w-[280px] truncate"
-            >
-              {toast}
-            </div>
-          )}
 
           <div className="hidden lg:flex items-center divide-x divide-[#292e3a] border-l border-[#292e3a] text-xs font-mono-num">
             <div className="px-4 flex flex-col justify-center">
@@ -740,6 +778,16 @@ export default function App() {
         </div>
       </header>
 
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-[72px] right-4 z-50 px-3.5 py-2 bg-[#1b2029] border border-[#323946] rounded-[3px] text-[#eef1f5] text-xs font-medium max-w-[420px] whitespace-pre-line break-words shadow-lg"
+        >
+          {toast}
+        </div>
+      )}
+
       {/* Body: Flush Left Navigation Rail + Main Viewport */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {tab !== 'match' && (
@@ -749,7 +797,7 @@ export default function App() {
           >
             <div className="py-2.5 flex-1 min-h-0 overflow-y-auto flex flex-col gap-0.5">
               {navItems.map(({ id, label, Icon }) => {
-                const active = tab === id || (tab === 'profile' && id === 'squad');
+                const active = tab === id || (tab === 'profile' && id === previousTab);
                 return (
                   <button
                     key={id}
@@ -812,8 +860,14 @@ export default function App() {
           {tab === 'profile' && profile && (
             <PlayerProfileView
               profile={profile}
+              currentSeason={dashboard.season}
               onBack={() => navigate(previousTab)}
               onRefreshProfile={refreshProfileAndDashboard}
+              onPlayerReleased={async (message) => {
+                await navigate(previousTab);
+                await refreshDashboard().catch(() => {});
+                showToast(message);
+              }}
             />
           )}
           {tab === 'tactics' && tacticsState && (
@@ -861,6 +915,7 @@ export default function App() {
               competition={tableComp}
               competitions={allComps.length > 0 ? allComps : dashboard.competitions || []}
               onSelectCompetition={(cid) => loadLeagueTable(cid)}
+              onSelectPlayer={openProfile}
               clubsMap={clubsMap}
             />
           )}

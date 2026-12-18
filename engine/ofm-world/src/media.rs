@@ -298,6 +298,7 @@ pub fn build_press_conference(
     opponent_club: Option<&Club>,
     table: &[LeagueTableRow],
     board_score: u8,
+    tier: u8,
 ) -> PressConferencePack {
     let u_row = table.iter().find(|r| r.club_id == user_club.id);
     let played = u_row.map(|r| r.played).unwrap_or(0);
@@ -502,12 +503,12 @@ pub fn build_press_conference(
         question: if board_score >= 70 {
             format!(
                 "With board confidence high and the club's target set to '{}', are you looking to push even further this season?",
-                user_club.board_expectation.label()
+                user_club.board_expectation.label_for_tier(tier)
             )
         } else {
             format!(
                 "There is scrutiny around the club's target to '{}'. Do you feel the backing of the boardroom right now?",
-                user_club.board_expectation.label()
+                user_club.board_expectation.label_for_tier(tier)
             )
         },
         options: vec![

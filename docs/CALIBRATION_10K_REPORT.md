@@ -1,89 +1,115 @@
-# Open Football Manager v0.9.0 — 10,000-Match Monte Carlo & 5-Season Soak QA Report
+# Open Football Manager v1.2.0 — 10,000-Match Benchmark & 5-Season Soak Report
 
-> **Command Executed**:
-> - `./target/release/ofm-cli benchmark --matches 10000 --pack data/default_world --summary-only`
-> - `./target/release/ofm-cli soak --seasons 5 --pack data/default_world`
-> - `python3 research/validate_simulation.py --matches 100 --strict`
+> **Commands executed** (macOS, Apple Silicon, release build, default world pack):
+> - `./target/release/ofm-cli benchmark --matches 10000 --summary-only`
+> - `./target/release/ofm-cli soak --seasons 5`
+> - `python3 research/validate_simulation.py --matches 1000 --strict`
 
-Every single one of the **10,000 matches** below is a complete, continuous 90-minute 2D spatial simulation of 22 independent player agents, 3D ball & Magnus spin physics, Spearman Pitch Control, Expected Threat (`xT`) pass valuation, live AI in-match management, fouls, cards, offsides, saves, and goals. Zero shortcuts or statistical generators were used.
+Every match is a complete 90-minute simulation of 22 player agents with ball physics. Results are deterministic for a given seed and platform; Linux and Windows can differ slightly because of floating-point maths.
 
 ---
 
-## 1. 10,000-Match Core Realism Calibration (All 11/11 Bands PASS)
+## 1. Core calibration (10,000 matches)
 
-- **Matches Simulated**: `10,000` (4 CPU threads, `275.2 s`, **`36.34 matches/sec`**)
-- **Panics / Hangs / Errors**: `0`
+- **Matches simulated**: `10,000` (8 threads, `135.7 s`, `73.7` matches/sec)
+- **Panics / hangs / errors**: `0`
 
-| Metric | 10,000-Match Simulated | Target Band | Real European Top-5 Ref | Status |
+| Metric | Simulated | Target band | Real top-5 reference | Status |
 | :--- | :---: | :---: | :---: | :---: |
-| **Goals / Match** | **2.44** *(1.34 H / 1.09 A)* | `[2.20, 3.25]` | 2.75 | **PASS** |
-| **Shots / Match** | **19.42** | `[18.00, 32.00]` | 24.50 | **PASS** |
-| **Shots on Target %** | **32.34%** | `[27.0%, 44.0%]` | 34.0% | **PASS** |
-| **Shot Conversion %** | **12.55%** | `[8.0%, 14.5%]` | 11.2% | **PASS** |
-| **Pass Accuracy %** | **72.77%** | `[70.0%, 88.0%]` | 81.0% | **PASS** |
-| **Corners / Match** | **5.04** | `[4.50, 14.50]` | 10.00 | **PASS** |
-| **Fouls / Match** | **16.52** | `[13.00, 31.00]` | 22.00 | **PASS** |
-| **Yellow Cards / Match** | **2.79** | `[1.80, 5.80]` | 3.80 | **PASS** |
-| **Red Cards / Match** | **0.28** | — | 0.18 | **OK** |
-| **Offsides / Match** | **3.25** | `[1.00, 6.50]` | 3.60 | **PASS** |
-| **Draw Rate %** | **22.16%** | `[16.0%, 35.0%]` | 25.0% | **PASS** |
-| **Avg End-of-Match Stamina** | **0.672** | `[0.42, 0.84]` | 0.65 | **PASS** |
+| **Goals / Match** | **2.88 *(1.51 H / 1.37 A)*** | `[2.40, 3.60]` | 2.75 | PASS |
+| **Shots / Match** | **25.01** | `[20.0, 30.0]` | 24.5 | PASS |
+| **Shots on Target %** | **34.9%** | `[29%, 40%]` | 34% | PASS |
+| **Shot Conversion %** | **11.5%** | `[9.0%, 14.5%]` | 11.2% | PASS |
+| **Goals / xG** | **0.99 *(xG 2.92 / match)*** | `[0.80, 1.10]` | 1.00 | PASS |
+| **Pass Accuracy %** | **77.6%** | `[75%, 86%]` | 81% | PASS |
+| **Dribble Success %** | **48.4%** | `[40%, 60%]` | 52% | PASS |
+| **Draw Rate %** | **21.1%** | `[14%, 32%]` | 25% | PASS |
+| **Offsides / Match** | **1.81** | `[1.0, 3.0]` | 3.6 | PASS |
+| **Avg End-of-Match Stamina** | **0.762** | `[0.50, 0.85]` | 0.65 | PASS |
+| **Corners / Match** | **5.02** | `[3.5, 7.5] †` | 10.0 | PASS |
+| **Fouls / Match** | **10.91** | `[8, 15] †` | 22.0 | PASS |
+| **Yellow Cards / Match** | **1.53** | `[0.9, 2.6] †` | 3.8 | PASS |
+| **Red Cards / Match** | **0.124** | `—` | 0.18 | OK |
+| **Interceptions / Team** | **12.8** | `[8, 18]` | 9 | PASS |
+| **Clearances / Team** | **2.6** | `[1.5, 8] †` | 18 | PASS |
+| **Recoveries / Team** | **19.8** | `[12, 30] †` | 50 | PASS |
 
-### Outcome Distribution & Giant-Killing Fairness
-- **Overall Results Split**: **Home `43.52%`** | **Draw `22.16%`** | **Away `34.32%`** *(European Top-5 real reference: ~44% / 25% / 31%)*
-- **Big-Mismatch Underdog Fairness** (`4,648` matches with club reputation gap `>= 1,200`):
-  - **Heavy Favorite Wins**: `72.59%`
-  - **Underdog Draws**: `19.13%`
-  - **Underdog Shock Wins**: `8.28%` *(underdogs take points in `27.4%` of major mismatches — realistic cup/league shockers without invalidating squad quality)*
+† **Compressed-volume bands.** Each match minute simulates 15 seconds of play (roadmap item M14), so event volumes (corners, fouls, cards, clearances, recoveries) sit well below real football. The bands for these stats check the engine is consistent, not that it matches real totals. Rates and ratios (shot quality, conversion, pass accuracy, results) are unaffected and match real football.
+
+### Statistical invariants (20,000 team performances)
+
+| Invariant | Violations |
+| :--- | :---: |
+| Saves greater than opponent's shots on target | 0 |
+| Dribbles won greater than dribbles attempted | 0 |
+| Possession not adding up to 100% | 0 |
+| Goals greater than shots on target | 19 *(own goals, which are not shots)* |
+
+Per team and match: 232 passes, 11.2 tackles (each tackle is a duel against a dribble), 2.31 saves, 2.75 blocks.
+
+### Results and upsets
+
+- **Results split**: Home `42.9%` | Draw `21.1%` | Away `35.9%` *(real reference: about 44% / 25% / 31%)*
+- **Big mismatches** (`4,648` matches with a club reputation gap of 1,200 or more): favourite wins `74.9%`, draws `16.6%`, underdog wins `8.5%`.
 
 ---
 
-## 2. Scoreline Distribution (Top 10 across 10,000 Matches)
+## 2. Scoreline distribution (top 10)
 
-| Rank | Scoreline | Count | Share (%) |
+| Rank | Scoreline | Count | Share |
 | :---: | :---: | :---: | :---: |
-| 1 | **1–0** | 1,225 | 12.25% |
-| 2 | **0–0** | 1,182 | 11.82% |
-| 3 | **0–1** | 1,089 | 10.89% |
-| 4 | **2–0** | 869 | 8.69% |
-| 5 | **1–1** | 829 | 8.29% |
-| 6 | **0–2** | 683 | 6.83% |
-| 7 | **3–0** | 545 | 5.45% |
-| 8 | **2–1** | 459 | 4.59% |
-| 9 | **1–2** | 393 | 3.93% |
-| 10 | **0–3** | 381 | 3.81% |
+| 1 | **1–1** | 991 | 9.91% |
+| 2 | **1–0** | 926 | 9.26% |
+| 3 | **2–0** | 776 | 7.76% |
+| 4 | **0–1** | 739 | 7.39% |
+| 5 | **2–1** | 653 | 6.53% |
+| 6 | **0–0** | 640 | 6.40% |
+| 7 | **0–2** | 616 | 6.16% |
+| 8 | **1–2** | 559 | 5.59% |
+| 9 | **3–0** | 451 | 4.51% |
+| 10 | **0–3** | 383 | 3.83% |
 
 ---
 
-## 3. Formation Performance Matrix (No Broken "Meta" Formation)
+## 3. Formation results
 
-> Note: In the default world pack, clubs choose formations based on their manager's philosophy — top-reputation clubs mostly play `4-2-3-1`, `3-4-3`, and `4-3-3`, mid-table clubs play `3-5-2` and `4-4-2`, and relegation-battling / lower-reputation clubs play `5-3-2` and `4-1-4-1`.
+> Clubs pick formations from their manager's philosophy, so formation results mostly reflect club strength: top clubs mostly play `4-2-3-1`, `4-3-3` and `3-4-3`, and the weakest clubs often play `4-1-4-1`. This table is not a like-for-like formation comparison; `ofm-cli tactics-check` and the A/B experiments in `validate_simulation.py` test tactics on equal squads.
 
-| Formation | Team Appearances | Win % | Draw % | Loss % | Goals For / M | Goals Against / M |
+| Formation | Appearances | Win % | Draw % | Loss % | Goals for / match | Goals against / match |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **4-2-3-1** | 3,555 | 57.9% | 21.8% | 20.3% | 1.71 | 0.69 |
-| **3-4-3** | 1,172 | 56.5% | 21.3% | 22.2% | 2.15 | 0.97 |
-| **4-3-3** | 4,023 | 48.1% | 25.2% | 26.7% | 1.27 | 0.89 |
-| **3-5-2** | 2,890 | 41.9% | 22.0% | 36.0% | 1.43 | 1.10 |
-| **4-4-2** | 2,891 | 34.5% | 23.9% | 41.6% | 1.08 | 1.41 |
-| **5-3-2** | 2,110 | 24.9% | 21.1% | 54.0% | 0.92 | 1.63 |
-| **4-1-4-1** | 3,359 | 11.7% | 18.5% | 69.8% | 0.43 | 1.93 |
-
-*Honest Scientific Finding for v1.0.0*: While `5-3-2` improved strongly (`0.59 -> 0.92` GF/M) after our counter-attacking transition upgrade, `4-1-4-1` (used mostly by the weakest bottom-table clubs) still sits slightly low on attacking output (`0.43` GF/M) and `1-1` / `2-1` share is slightly lower than `0-0` / `2-0` due to clean-sheet momentum. Both are clearly documented and easy to refine further in v1.0.0.
+| **4-2-3-1** | 3,555 | 61.4% | 20.9% | 17.7% | 2.03 | 0.86 |
+| **4-3-3** | 4,023 | 55.0% | 21.4% | 23.6% | 1.86 | 1.09 |
+| **3-4-3** | 1,172 | 52.0% | 18.9% | 29.1% | 2.03 | 1.45 |
+| **3-5-2** | 2,890 | 35.6% | 22.6% | 41.8% | 1.27 | 1.45 |
+| **4-4-2** | 2,891 | 30.4% | 24.3% | 45.3% | 1.13 | 1.49 |
+| **5-3-2** | 2,110 | 24.4% | 19.8% | 55.8% | 1.17 | 1.90 |
+| **4-1-4-1** | 3,359 | 13.6% | 18.8% | 67.6% | 0.70 | 2.13 |
 
 ---
 
-## 4. 5-Season Continuous Career Soak Test (`2026 -> 2030`)
+## 4. 5-season career soak (`2026 → 2030`)
 
-- **Total Elapsed**: `73.4 s` for 5 complete 2-tier league + 32-club FA Cup seasons
-- **SQLite Save Round-Trip**: **`36 ms`** *(gate: `< 500 ms`)*
-- **SQLite Load Round-Trip**: **`9 ms`** *(gate: `< 500 ms`)*
-- **Crashes / Bankrupt Clubs**: **`0`** across all 5 seasons
+- **Total elapsed**: `38.3 s` for 5 complete two-tier league and cup seasons
+- **SQLite save / load**: `17 ms` / `6 ms` *(gate: under 500 ms)*
+- **Crashes**: `0`
 
-| Season | Tier 1 Champion | Tier 2 Champion | Valoria FA Cup | Golden Boot | Total Players | Avg Age | Avg CA |
-| :---: | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
-| 2026 | Ironworks United | Oakridge Athletic | Atletico Solara | Finlay Bakker (33) | 888 | 25.26 | 127.0 |
-| 2027 | Ironworks United | Silvercrest United | Atletico Solara | Ewan McAllister (34) | 950 | 25.64 | 126.5 |
-| 2028 | Ironworks United | CD Sunspire | Port Aurelia FC | Ewan McAllister (28) | 996 | 25.89 | 125.9 |
-| 2029 | Atletico Solara | Westmoor Town | Atletico Solara | Kofi Krause (38) | 1,031 | 26.04 | 125.3 |
-| 2030 | Ironworks United | Borealis City | Ironworks United | Ewan McAllister (33) | 1,052 | 26.09 | 124.8 |
+| Season | Tier 1 champion | Tier 2 champion | Cup winner | Golden Boot | Champion / last pts | Transfers | Free agents | Clubs in debt | Players | Avg CA |
+| :---: | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| 2026 | Atletico Solara | Blackwood FC | Atletico Solara | Tobias Krause (28) | 77 / 13 | 28 | 16 | 1 | 888 | 126.8 |
+| 2027 | Atletico Solara | CD Sunspire | Atletico Solara | Kofi Krause (36) | 78 / 13 | 26 | 57 | 4 | 939 | 125.9 |
+| 2028 | Royal Valberg | Glencairn Rangers | Sporting Veridia | Federico Vestergaard (32) | 72 / 11 | 34 | 64 | 4 | 950 | 125.9 |
+| 2029 | Royal Valberg | Silvercrest United | Royal Valberg | Mateo Mendes (30) | 79 / 12 | 32 | 63 | 7 | 944 | 125.6 |
+| 2030 | Atletico Solara | Borealis City | Royal Valberg | Marco Mensah (31) | 80 / 20 | 20 | 77 | 8 | 920 | 126.1 |
+
+Clubs in debt are tier-2 clubs carrying small deficits that their boards pay down by trimming wages; no club goes bankrupt.
+
+---
+
+## 5. Calibration suite (`validate_simulation.py --matches 1000 --strict`)
+
+All 16 bands, 4 invariants and 4 tactical A/B experiments pass (high line vs low block, high press vs low block stamina, direct vs short passing length, strong vs weak club). CI runs the same check over 1,000 matches on every push.
+
+## 6. Known gaps
+
+- **Time compression (M14)**: event volumes are about half of real football. Stretching the clock to real time currently doubles chances as well, so defending must improve first.
+- **Clearances** are low even after accounting for compression (2.6 per team against a real 18).

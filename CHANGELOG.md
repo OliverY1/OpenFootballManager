@@ -7,7 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-18
+
+Season, economy and match-engine accuracy (roadmap v1.1 and v1.2), plus fixes for the findings of the v1.0.1 playtest (`docs/playtest/`). First Linux release.
+
+### Added
+- **Linux desktop app**: x64 AppImage and `.tar.gz`, built on Ubuntu 22.04 and smoke-tested in CI. A launcher turns off Chromium's sandbox only on systems that block it, such as Ubuntu 24.04 with AppArmor user-namespace restrictions; otherwise the app would not start there.
+- **Selling players**: you can transfer-list or loan-list your own players, offer them to clubs (bids arrive when a club can afford them), and release them for a severance payment. You must keep at least 15 players and a goalkeeper. AI clubs bid for listed players and make loan offers. Incoming bids show whether they are loans, with the proposed wage. Senior players starved of minutes may ask to be transfer-listed.
+- **Squad limit**: clubs can register at most 32 players. Buying a player or signing a free agent beyond that is refused with an explanation.
+- **Saved careers**: rename and delete saves from the start screen. Long save names no longer break the table, and names made only of spaces are refused.
+- **Scouting database**: pages through every player instead of the top 60. Sortable columns (name, club, age, knowledge, ability, potential, value), search by club or nationality, and filters for league, free agents, maximum value and maximum age. Clubs in the Competitions screen open their squads, and their players open dossiers.
+- **Kick-off check**: a warning before kick-off if an outfield player is in goal or a goalkeeper is in an outfield slot. Tactics also warns when you make that change and only offers goalkeeper roles in goal.
+
 ### Fixed
+- **Fog of war**: a dossier of a player you haven't fully scouted shows estimated ranges, not exact ability and attributes. Fully scouted players show exact ability in the scouting database. Opening a dossier keeps the sidebar on the screen you came from.
+- **Transfer market**: player values now fit club budgets in both tiers, so AI clubs trade with each other (about 30 transfers a season) and bid for your players.
+- **Rapid clicks**: quick changes in Tactics (including formation changes), Training & Medical and live touchline instructions no longer overwrite each other.
+- **Match commentary and screens**: no more "X finds X!" passes or crosses to oneself, no "is underway" before kick-off, no "GOAL — GOAL!", and half-time shows 45:00. The shot map shows both halves attacking the same goal. The xG timeline only extends to 120' when a match goes to extra time. The automatic bench takes at most one spare goalkeeper. Out-of-possession slots use the right labels.
+- **Calendar and finances in cup weeks**: the date no longer jumps past a midweek cup tie, the header shows the cup round when it is next, Data Hub labels cup ties as cup ties, and gate receipts and cup prize money are booked on the match date.
+- **Matchday 1 oddities**: before any games are played, alphabetical table order no longer puts managers under pressure, fills Manager of the Season or prompts "upset" questions. Newly appointed managers get a grace period. Tier-2 clubs aim to "Win Promotion" instead of "Qualify for Continental Competition", in board reports and press questions too.
+- **Head coach rating**: your coaching licence goes with you when you change clubs.
+- **Squad fitness and injuries**: unused players lose match sharpness, and training injuries can happen in shorter weeks.
+- **Board and finances**: board finance confidence follows the club balance instead of sticking at one value. Facility upgrades cost less in tier 2. Clubs in debt must trim their wage bill each season, so debts stay small.
+- **Layout**: the Home screen scrolls instead of clipping the financial summary at 1180×740. Search icons no longer cover the placeholder text. Tactics buttons fit, toasts wrap and clear when you change screens, the press conference button stays visible, the Manager Profile dialog closes with Escape, and award lines read "1 assist" and "1 app".
+- **Contract offers**: offers default to at least the current contract length, and shortening a contract needs a confirmation.
+- **CI**: the simulation check runs 1,000 matches, and the tempo test uses 24 matches, so neither fails by chance on Linux.
 - **CI build**: the season rollover didn't compile after the cup-bye change, and with a non-power-of-two club count it also dropped the clubs that get a first-round bye.
 - **Home and away runs**: the second half of the season now starts from first-half round 2, so no club plays more than two home or two away games in a row, at any league size (the halfway point used to give some clubs three).
 - **Season economy** (S4, S7):
@@ -39,12 +63,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Match engine calibration** (M15–M17), measured over 1,000 matches:
-  - Goals per match: 2.9.
-  - Goals per xG: 0.9.
+  - Goals per match: 2.8.
+  - Goals per xG: 0.96 (the xG model was recalibrated; players shoot as often as before).
   - Pass accuracy: 78%.
   - Dribble success: 48%.
   - Evenly matched games end 44% home win / 28% draw / 28% away win.
-  - Last-place clubs now get 10–20 points from 30 games (was 4–12).
+  - Last-place clubs usually get 9–14 points from 30 games (was 4–12), and the gap stays stable over a 10-season run.
 - **Calibration check** (M19): `research/validate_simulation.py` uses tighter bands, checks interceptions, clearances, recoveries, dribble success and goals per xG, and fails on impossible statistics (saves above the opponent's shots on target, dribbles won above attempts, possession not adding up to 100%). The tactical A/B checks run 100 matches each, so the strong-versus-weak check no longer fails by chance.
 - `ofm-cli benchmark` reports interceptions, clearances, recoveries, dribbles, saves and invariant violations. `ofm-cli soak` reports total money, clubs over their wage budget, free agents, transfers per season, the wage bill and champion and last-place points.
 

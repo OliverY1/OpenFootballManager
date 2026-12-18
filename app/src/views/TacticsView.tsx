@@ -86,6 +86,8 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
   const [local, setLocal] = useState<TeamTactics>(tactics);
   const latestRef = React.useRef<TeamTactics>(tactics);
   const rpcChainRef = React.useRef<Promise<void>>(Promise.resolve());
+  // Formation changes are computed server-side; while one is queued, later edits must build on its result
+  const pendingFormationRef = React.useRef<number>(0);
   const [selectedSlot, setSelectedSlot] = useState<number>(0);
   const [pitchPhase, setPitchPhase] = useState<'in' | 'out'>('in');
   const [dragPlayerId, setDragPlayerId] = useState<string | null>(null);
@@ -109,11 +111,21 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
     autoPick = false,
     msg = 'Tactical setup saved'
   ) => {
-    const prev = latestRef.current;
-    const next = updater(prev);
-    latestRef.current = next;
-    setLocal(next);
+    const deferred = pendingFormationRef.current > 0;
+    let prev = latestRef.current;
+    let next = prev;
+    if (!deferred) {
+      next = updater(prev);
+      latestRef.current = next;
+      setLocal(next);
+    }
     rpcChainRef.current = rpcChainRef.current.then(async () => {
+      if (deferred) {
+        prev = latestRef.current;
+        next = updater(prev);
+        latestRef.current = next;
+        setLocal(next);
+      }
       try {
         const res = await rpc<{ tactics: TeamTactics }>('set_tactics', {
           tactics: next,
@@ -134,30 +146,40 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
     });
   };
 
-  const handleFormationChange = async (name: string) => {
-    try {
-      const res = await rpc<{ tactics: TeamTactics }>('change_formation', { formation_name: name });
-      latestRef.current = res.tactics;
-      setLocal(res.tactics);
-      onTacticsUpdated(res.tactics);
-      onToast(`In-possession shape switched to ${name}`);
-    } catch (e: any) {
-      onToast(`Error: ${e?.message}`);
-    }
+  // Runs a server-side formation change on the same queue as enqueueTacticsSave so edits never race it
+  const enqueueFormationRpc = (run: () => Promise<{ tactics: TeamTactics }>, onDone: (t: TeamTactics) => void) => {
+    pendingFormationRef.current += 1;
+    rpcChainRef.current = rpcChainRef.current.then(async () => {
+      try {
+        const res = await run();
+        latestRef.current = res.tactics;
+        setLocal(res.tactics);
+        onTacticsUpdated(res.tactics);
+        onDone(res.tactics);
+      } catch (e: any) {
+        onToast(`Error: ${e?.message || 'Failed to change formation'}`);
+      } finally {
+        pendingFormationRef.current -= 1;
+      }
+    });
   };
 
-  const handleOopFormationChange = async (name: string) => {
-    try {
-      const oopVal = name === 'SAME' ? null : name;
-      const res = await rpc<{ tactics: TeamTactics }>('change_oop_formation', { oop_formation_name: oopVal });
-      latestRef.current = res.tactics;
-      setLocal(res.tactics);
-      onTacticsUpdated(res.tactics);
-      if (oopVal) setPitchPhase('out');
-      onToast(oopVal ? `Out-of-possession shape set to ${oopVal}` : 'Defensive shape mirrors attacking formation');
-    } catch (e: any) {
-      onToast(`Error: ${e?.message}`);
-    }
+  const handleFormationChange = (name: string) => {
+    enqueueFormationRpc(
+      () => rpc<{ tactics: TeamTactics }>('change_formation', { formation_name: name }),
+      () => onToast(`In-possession shape switched to ${name}`)
+    );
+  };
+
+  const handleOopFormationChange = (name: string) => {
+    const oopVal = name === 'SAME' ? null : name;
+    enqueueFormationRpc(
+      () => rpc<{ tactics: TeamTactics }>('change_oop_formation', { oop_formation_name: oopVal }),
+      () => {
+        if (oopVal) setPitchPhase('out');
+        onToast(oopVal ? `Out-of-possession shape set to ${oopVal}` : 'Defensive shape mirrors attacking formation');
+      }
+    );
   };
 
   const oppIns = local.opposition_instructions ?? {

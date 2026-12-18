@@ -20,9 +20,9 @@ These were verified and need no work:
 
 | Milestone | Theme | Why first | Size |
 |---|---|---|---|
-| **v1.0.1** | Don't lose progress, stay safe (**Implemented locally**) | Players can lose hours of progress, and any website can reach the engine | M |
-| **v1.1** | Season and economy correctness (**Implemented locally**) | The schedule, transfer market and economy break within 1–3 seasons | L |
-| **v1.2** | Match engine accuracy (**Mostly implemented locally**: M14 open, M15/M17 partly tuned) | The statistics screens show wrong numbers, and match realism is off | L |
+| **v1.0.1** | Don't lose progress, stay safe (**Released in v1.2.0**) | Players can lose hours of progress, and any website can reach the engine | M |
+| **v1.1** | Season and economy correctness (**Released in v1.2.0**) | The schedule, transfer market and economy break within 1–3 seasons | L |
+| **v1.2** | Match engine accuracy (**Released in v1.2.0**, except M14) | The statistics screens show wrong numbers, and match realism is off | L |
 
 Prerequisite for v1.0.1 (bridge items), v1.1 and v1.2: a Rust toolchain (`rustup` or Homebrew `rust`) to build and test the engine, or doing all engine work through CI.
 
@@ -96,7 +96,7 @@ Prerequisite for v1.0.1 (bridge items), v1.1 and v1.2: a Rust toolchain (`rustup
 
 ## v1.1 — Season and economy correctness (Implemented)
 
-> **Status:** S1–S17 are implemented locally. The 8-season soak (`ofm-cli soak --seasons 8`) is deterministic. No club exceeds its wage budget, 19–24 transfers happen a season, free agents stay at 13–78, champions get 63–73 points and last place gets 6–18. Total money grows about 8% a year, excluding the unmanaged soak user club, which keeps all its surplus.
+> **Status:** Released in v1.2.0: S1–S15 and S17; S16 (optional) is partly done. A 10-season soak (`ofm-cli soak --seasons 10`) is deterministic and stable: about 30 transfers a season, free agents stay at 15–80, no club exceeds its wage budget for long, champions get 68–78 points and last place 4–14. A few tier-2 clubs carry small debts (up to about $13M), which their boards pay down by trimming wages. Total money grows about 10% a year; most of it builds up at the unmanaged user club in the soak, which spends nothing.
 
 ### Schedule and competition
 
@@ -180,7 +180,7 @@ Prerequisite for v1.0.1 (bridge items), v1.1 and v1.2: a Rust toolchain (`rustup
 **S15. Board expectations and wage budgets get stuck after promotion or relegation.** Code. Size: S.
 - Recompute the expectation from the club's reputation rank in its new league every season (`2794`, `2807`).
 
-**S16. Several management systems are shallow.** Code. Size: L, optional.
+**S16. Several management systems are shallow.** Code. Size: L, optional. **Status: partly done.** Unhappy players without minutes ask to be transfer-listed, unused players lose sharpness, and you can list, loan out and release players.
 - The user can never be sacked, dressing-room "unhappiness" is only a label, and AI clubs never sell for money reasons. Decide which of these to make real and which to remove from the UI.
 
 ### Statistics
@@ -191,9 +191,9 @@ Prerequisite for v1.0.1 (bridge items), v1.1 and v1.2: a Rust toolchain (`rustup
 
 ---
 
-## v1.2 — Match engine accuracy (Mostly implemented)
+## v1.2 — Match engine accuracy (Released in v1.2.0, except M14)
 
-> **Status:** Done: M1–M13, M16, M18 and M19. Partly tuned: M15 and M17. Open: M14. Over 1,000 matches: 2.9 goals, 25.9 shots, 34% on target, 77.6% pass accuracy, 48% dribble success, per team 12.7 interceptions, 19.9 recoveries and 2.6 clearances (still low), and no impossible statistics. `validate_simulation.py --strict` passes. `docs/CALIBRATION_10K_REPORT.md` has not been regenerated.
+> **Status:** Done: M1–M13 and M15–M19. Open: M14, moved to the next milestone. Over 10,000 matches: see `docs/CALIBRATION_10K_REPORT.md`. Over 1,000 matches: 2.8 goals, 24.9 shots, 35% on target, goals/xG 0.96, 77.7% pass accuracy, 48% dribble success, per team 12.8 interceptions, 19.8 recoveries and 2.6 clearances (still low), and no impossible statistics. `validate_simulation.py --strict` passes over 1,000 matches in CI.
 
 ### Stat counting bugs
 
@@ -251,7 +251,7 @@ Do this after M1–M7, re-measuring with the season harness and `ofm-cli benchma
 - 150 ticks per minute is 15 s of play per match minute, at real speeds. That is the main reason passes, shots, corners and fouls are only 45–60% of real values.
 - Raise it to about 300–600 ticks per minute, rescaling stamina, cooldowns and timers. Then retune the live viewer's `1x` speed.
 
-**M15. xG and the keeper's save chance disagree.** Measured: goals/xG is 1.27, and 48% of shots on target score. Size: M. **Status: partly done.** On target now follows the real trajectory, and keepers only save shots that were going in. Goals/xG is about 0.91 and conversion is 11%. Calibrating the xG model itself is still open.
+**M15. xG and the keeper's save chance disagree.** Measured: goals/xG is 1.27, and 48% of shots on target score. Size: M. **Status: done.** On target now follows the real trajectory, keepers only save shots that were going in, and the xG model was recalibrated so goals/xG is 0.96 over 1,000 matches. The shot decision was rescaled with it, so players shoot as often as before.
 - The typical save probability is about 0.35, against a claimed 66–72% (`engine.rs:2403-2412`).
 - Calibrate the save model against the xG model so goals/xG is about 1.0.
 
@@ -259,13 +259,13 @@ Do this after M1–M7, re-measuring with the season harness and `ofm-cli benchma
 - The only home term (0.088) mostly affects clamped composure.
 - Add a small, tested effect on duels, set-piece threat and referee decisions.
 
-**M17. The gap between strong and weak teams is too steep.** Measured: last place got 4–12 points from 30 games, promoted clubs collapsed, and the top scorer reached 47 goals. Size: M. **Status: partly done.** Matchday team form, and tackles won less often, narrowed the gap: last place now gets 6–18 points and the top scorer 26–43 goals. A 10-season soak check is still to do.
+**M17. The gap between strong and weak teams is too steep.** Measured: last place got 4–12 points from 30 games, promoted clubs collapsed, and the top scorer reached 47 goals. Size: M. **Status: done.** Matchday team form and fewer tackles won narrowed the gap. In a 10-season soak, champions get 68–78 points, last place 4–14, top scorers 23–38 goals, and the average ability of players stays at about 126.
 - Compress how ability gaps turn into outcomes, and check that it holds over a 10-season soak.
 
 **M18. Offsides are about 2× real.** Measured. Size: S. **Status: done.** Passes and shots use one shared check of which teammates are offside, and rebounds are judged. Offsides are now 1.9 per match.
 - Line-holding when the box is flooded (`positioning.rs:403`), offside-blind keeper distribution (`decisions.rs:378`), and through-ball runners who keep running.
 
-**M19. The calibration report overstates accuracy.** Size: S. **Status: done**, except regenerating the 10K report.
+**M19. The calibration report overstates accuracy.** Size: S. **Status: done.** `docs/CALIBRATION_10K_REPORT.md` was regenerated for v1.2.0.
 - Target bands are wide enough for broken stats to pass (corners pass anywhere from 4.5 to 14.5).
 - Tighten the bands in `research/validate_simulation.py`, add the invariants above, and regenerate `docs/CALIBRATION_10K_REPORT.md`.
 

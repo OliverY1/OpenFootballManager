@@ -69,6 +69,19 @@ export const PreferencesDialog: React.FC<PreferencesDialogProps> = ({
     else if (!open && dlg.open) dlg.close();
   }, [open]);
 
+  // Explicit Escape handling: the native dialog cancel path is not reliable here (Escape was ignored in playtests)
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   const handleSave = async () => {
     const clean = name.trim();
     if (clean.length < 2) {

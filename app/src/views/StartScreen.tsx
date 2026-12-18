@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Play, FolderOpen, RefreshCw, Database, HardDrive, Cloud, Settings, User } from 'lucide-react';
+import { Play, FolderOpen, RefreshCw, Database, HardDrive, Cloud, Settings, User, Pencil, Trash2 } from 'lucide-react';
 import { getBridgePort, rpc, formatMoney } from '../api';
 import type { CloudSaveSlot, CloudStatus, ClubSummary, CompetitionInfo, DashboardData, SaveSlot, UserPrefs } from '../types';
 import { cloudErrorMessage, isSignedOutError } from '../cloudErrors';
@@ -42,6 +42,9 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const [competitions, setCompetitions] = useState<CompetitionInfo[]>([]);
   const [selectedLeague, setSelectedLeague] = useState<string>('');
   const [saves, setSaves] = useState<SaveSlot[]>([]);
+  const [renamingSlot, setRenamingSlot] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState<string>('');
+  const [saveActionError, setSaveActionError] = useState<string>('');
   const [saveSource, setSaveSource] = useState<'local' | 'gdrive'>(prefs.defaultSaveStorage);
   const [cloudSaves, setCloudSaves] = useState<CloudSaveSlot[]>([]);
   const [cloudLoading, setCloudLoading] = useState<boolean>(false);
@@ -147,6 +150,53 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     } catch (e: any) {
       setError(e?.message || 'Failed to load save');
       setLaunching(false);
+    }
+  };
+
+  const handleDeleteSave = async (slot: string) => {
+    if (launching) return;
+    if (!window.confirm(`Delete the local save "${slot}"? This cannot be undone.`)) return;
+    setSaveActionError('');
+    try {
+      const res = await rpc<{ deleted: boolean; saves: SaveSlot[] }>('delete_save', { slot_name: slot });
+      setSaves(res.saves);
+      if (renamingSlot === slot) setRenamingSlot(null);
+    } catch (e: any) {
+      setSaveActionError(e?.message || 'Unable to delete save');
+    }
+  };
+
+  const startRename = (slot: string) => {
+    setRenamingSlot(slot);
+    setRenameValue(slot);
+    setSaveActionError('');
+  };
+
+  const submitRename = async () => {
+    if (!renamingSlot) return;
+    const next = renameValue.trim();
+    if (!next) {
+      setSaveActionError('Save name cannot be blank.');
+      return;
+    }
+    if (next.length > 40) {
+      setSaveActionError('Save name must be 40 characters or fewer.');
+      return;
+    }
+    if (next === renamingSlot) {
+      setRenamingSlot(null);
+      return;
+    }
+    setSaveActionError('');
+    try {
+      const res = await rpc<{ renamed: boolean; slot_name: string; saves: SaveSlot[] }>('rename_save', {
+        old_slot_name: renamingSlot,
+        new_slot_name: next,
+      });
+      setSaves(res.saves);
+      setRenamingSlot(null);
+    } catch (e: any) {
+      setSaveActionError(e?.message || 'Unable to rename save');
     }
   };
 
@@ -597,20 +647,116 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     No local saves yet. Start a career above and save anytime to local SQLite or Google Drive.
                   </div>
                 ) : (
-                  <table className="ofm-table">
-                    <tbody>
-                      {saves.map((s) => (
-                        <tr key={s.slot_name} onClick={() => handleLoadSave(s.slot_name)} className="cursor-pointer">
-                          <td className="py-2.5 px-4 font-bold text-white">{s.user_club_name}</td>
-                          <td className="py-2.5 px-2 text-[#848d9e] font-mono-num text-xs">{s.slot_name}</td>
-                          <td className="py-2.5 px-2 text-right font-mono-num text-[#b4bcc9]">
-                            S{s.season} • MD {s.current_matchday}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono-num text-[#848d9e]">{s.current_date}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  <>
+                    {saveActionError && (
+                      <div className="m-2 p-2 bg-[#291517] border border-[#61272b] rounded-[3px] text-[#f0a5a8] text-xs">
+                        {saveActionError}
+                      </div>
+                    )}
+                    <table className="ofm-table table-fixed">
+                      <colgroup>
+                        <col />
+                        <col />
+                        <col className="w-[96px]" />
+                        <col className="w-[88px]" />
+                        <col className="w-[60px]" />
+                      </colgroup>
+                      <tbody>
+                        {saves.map((s) =>
+                          renamingSlot === s.slot_name ? (
+                            <tr key={s.slot_name}>
+                              <td colSpan={5} className="py-2 px-3">
+                                <form
+                                  className="flex items-center gap-2"
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    submitRename();
+                                  }}
+                                >
+                                  <input
+                                    autoFocus
+                                    aria-label={`New name for save ${s.slot_name}`}
+                                    value={renameValue}
+                                    maxLength={40}
+                                    onChange={(e) => setRenameValue(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        setRenamingSlot(null);
+                                        setSaveActionError('');
+                                      }
+                                    }}
+                                    className="ofm-input flex-1 min-w-0 font-mono-num text-xs"
+                                  />
+                                  <button type="submit" className="ofm-btn-primary py-1 px-2.5 text-[11px]">
+                                    Rename
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRenamingSlot(null);
+                                      setSaveActionError('');
+                                    }}
+                                    className="ofm-btn py-1 px-2.5 text-[11px]"
+                                  >
+                                    Cancel
+                                  </button>
+                                </form>
+                              </td>
+                            </tr>
+                          ) : (
+                            <tr
+                              key={s.slot_name}
+                              onClick={() => handleLoadSave(s.slot_name)}
+                              className="cursor-pointer"
+                            >
+                              <td className="py-2.5 px-4 font-bold text-white truncate" title={s.user_club_name}>
+                                {s.user_club_name}
+                              </td>
+                              <td
+                                className="py-2.5 px-2 text-[#848d9e] font-mono-num text-xs truncate"
+                                title={s.slot_name}
+                              >
+                                {s.slot_name}
+                              </td>
+                              <td className="py-2.5 px-2 text-right font-mono-num text-[#b4bcc9] whitespace-nowrap">
+                                S{s.season} • MD {s.current_matchday}
+                              </td>
+                              <td className="py-2.5 px-2 text-right font-mono-num text-[#848d9e] whitespace-nowrap">
+                                {s.current_date}
+                              </td>
+                              <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  title={`Rename ${s.slot_name}`}
+                                  aria-label={`Rename save ${s.slot_name}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    startRename(s.slot_name);
+                                  }}
+                                  className="p-1 text-[#848d9e] hover:text-white cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title={`Delete ${s.slot_name}`}
+                                  aria-label={`Delete save ${s.slot_name}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteSave(s.slot_name);
+                                  }}
+                                  className="p-1 text-[#848d9e] hover:text-[#e38688] cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          )
+                        )}
+                      </tbody>
+                    </table>
+                  </>
                 )
               ) : !window.ofmCloud ? (
                 <div className="h-full flex items-center justify-center px-6 text-center text-xs text-[#848d9e]">

@@ -5,7 +5,7 @@
 <h1 align="center">Open Football Manager</h1>
 
 <p align="center">
-  <strong>v1.0.0</strong> — An open-source, deterministic, evidence-based football management simulation built with a <strong>9-crate Rust spatial match engine</strong>, an <strong>Electron + React 19 + High-DPI 2.5D Canvas desktop client</strong>, <strong>SQLite persistence</strong>, <strong>JSON modding data packs</strong>, and a <strong>Python scientific calibration suite</strong>.
+  <strong>v1.2.0</strong> — An open-source, deterministic, evidence-based football management simulation built with a <strong>9-crate Rust spatial match engine</strong>, an <strong>Electron + React 19 + High-DPI 2.5D Canvas desktop client</strong>, <strong>SQLite persistence</strong>, <strong>JSON modding data packs</strong>, and a <strong>Python scientific calibration suite</strong>.
 </p>
 
 ---
@@ -14,7 +14,7 @@
 
 ---
 
-## Highlights (v1.0.0)
+## Highlights (v1.2.0)
 
 ### Live 2.5D Spatial Match Engine (`ofm-match`, `ofm-tactics`)
 - **22 Autonomous Players & 3D Ball Physics**: Continuous 10 Hz physics (`dt = 0.1s`, `150` ticks per match minute — 15 real seconds = 1 game minute at true `1x` speed, with `1x`–`32x` playback speeds), acceleration/deceleration, turning inertia, stamina/fatigue curves, 3D Magnus curve/spin, wind drift, pitch surface wetness, and collision ordering that evaluates goalkeeper dives and blocks before goal-line checks.
@@ -38,18 +38,22 @@
 
 ## Scientific Calibration (Verified)
 
-Validated via `python3 research/validate_simulation.py --matches 100 --strict` (**15/15 PASS**) and a **10,000-match Monte Carlo benchmark** ([docs/CALIBRATION_10K_REPORT.md](docs/CALIBRATION_10K_REPORT.md)):
+Validated via `python3 research/validate_simulation.py --matches 1000 --strict` (all bands, invariants and tactical A/B checks pass, also in CI) and a **10,000-match benchmark** ([docs/CALIBRATION_10K_REPORT.md](docs/CALIBRATION_10K_REPORT.md)):
 
-| Metric | Simulated (v1.0.0) | Target Band | Real Top-5 Ref | Status |
+| Metric | Simulated (v1.2.0, 10,000 matches) | Target Band | Real Top-5 Ref | Status |
 |--------|-------------------:|------------:|---------------:|:------:|
-| Goals / match | **2.86** | [2.20, 3.25] | 2.75 | PASS |
-| xG / match (Goals/xG) | **2.44 (1.17)** | ~0.85–1.25 | 2.75 (1.00) | PASS |
-| Shots / match | **20.55** | [18.00, 32.00] | 24.50 | PASS |
-| Shots on target % | **31.87%** | [27.0%, 44.0%] | 34.0% | PASS |
-| Pass accuracy % | **73.20%** | [70.0%, 88.0%] | 81.0% | PASS |
-| Draw rate % | **25.00%** | [16.0%, 35.0%] | 25.0% | PASS |
-| Home / Draw / Away | **46% / 25% / 29%** | Home > Away | 45% / 25% / 30% | PASS |
-| Red cards / match | **0.15** | ~0.12–0.22 | 0.16 | PASS |
+| Goals / match | **2.88** | [2.40, 3.60] | 2.75 | PASS |
+| xG / match (Goals/xG) | **2.92 (0.99)** | [0.80, 1.10] | 2.75 (1.00) | PASS |
+| Shots / match | **25.0** | [20, 30] | 24.5 | PASS |
+| Shots on target % | **34.9%** | [29%, 40%] | 34% | PASS |
+| Shot conversion % | **11.5%** | [9.0%, 14.5%] | 11.2% | PASS |
+| Pass accuracy % | **77.6%** | [75%, 86%] | 81% | PASS |
+| Dribble success % | **48.4%** | [40%, 60%] | 52% | PASS |
+| Draw rate % | **21.1%** | [14%, 32%] | 25% | PASS |
+| Home / Draw / Away | **43% / 21% / 36%** | Home > Away | 44% / 25% / 31% | PASS |
+| Red cards / match | **0.12** | — | 0.18 | OK |
+
+Event volumes such as corners, fouls and clearances are about half of real football, because each match minute simulates 15 seconds of play; see the report.
 
 ---
 
@@ -67,7 +71,12 @@ SQLite is bundled directly into the Rust binary via `rusqlite` — no system SQL
 
 ### Option A: Download the Desktop App
 
-Prebuilt apps are on the [GitHub Releases](https://github.com/OliverY1/OpenFootballManager/releases/latest) page. Each one bundles the Rust simulation engine, world data, and desktop client, so you don't need Rust or Node.js.
+Prebuilt apps are on the [GitHub Releases](https://github.com/OliverY1/OpenFootballManager/releases) page. Each one bundles the Rust simulation engine, world data, and desktop client, so you don't need Rust or Node.js.
+
+| Platform | Latest build |
+|---|---|
+| Linux (x64) | [v1.2.0](https://github.com/OliverY1/OpenFootballManager/releases/tag/v1.2.0) |
+| macOS, Windows | [v1.0.0](https://github.com/OliverY1/OpenFootballManager/releases/tag/v1.0.0) (v1.2.0 builds coming) |
 
 #### macOS (`.dmg`)
 
@@ -95,17 +104,29 @@ The app is not code-signed, so Windows SmartScreen may show **"Windows protected
 
 Saves and preferences are stored in `%APPDATA%\Open Football Manager\saves\` (or your chosen Google Drive folder). Uninstalling keeps your saves.
 
-#### Linux (`.AppImage`)
+#### Linux (`.AppImage` or `.tar.gz`)
 
+For 64-bit Linux (built on Ubuntu 22.04; works on most current distributions). Download one of these from the v1.2.0 release:
 
-Download `Open-Football-Manager-1.0.0-linux-x86_64.AppImage`, then run:
+- **AppImage**: `Open-Football-Manager-1.2.0-linux-*.AppImage`, a single file that runs without installing:
 
-```bash
-chmod +x Open-Football-Manager-1.0.0-linux-x86_64.AppImage
-./Open-Football-Manager-1.0.0-linux-x86_64.AppImage
-```
+  ```bash
+  chmod +x Open-Football-Manager-1.2.0-linux-*.AppImage
+  ./Open-Football-Manager-1.2.0-linux-*.AppImage
+  ```
 
-Saves and preferences are stored automatically in `~/.config/Open Football Manager/saves/` (or your chosen Google Drive folder).
+  AppImages need FUSE 2. If it doesn't start, install it (`sudo apt install libfuse2t64` on Ubuntu 24.04, `libfuse2` on 22.04) or run it with `--appimage-extract-and-run`.
+
+- **Tarball**: `Open-Football-Manager-1.2.0-linux-x64.tar.gz`, no FUSE needed:
+
+  ```bash
+  tar -xzf Open-Football-Manager-1.2.0-linux-x64.tar.gz
+  ./open-football-manager-app-1.2.0/open-football-manager-app
+  ```
+
+On systems that restrict Chromium's sandbox (for example Ubuntu 24.04), the app starts without it automatically.
+
+Saves and preferences are stored in `~/.config/Open Football Manager/saves/` (or your chosen Google Drive folder).
 
 ### Option B: Build from Source
 
@@ -126,7 +147,7 @@ cd app && npm install && npm run build && cd ..
 Or build your own standalone app:
 
 ```bash
-./scripts/package_linux.sh   # Linux .AppImage (run on Linux)
+./scripts/package_linux.sh   # Linux .AppImage + .tar.gz (run on Linux)
 ./scripts/package_mac.sh     # macOS arm64 + x64 .dmg (run on macOS; needs rustup)
 ```
 
@@ -168,7 +189,7 @@ python3 research/validate_simulation.py --matches 100 --strict
 
 ```text
 OpenFootballManager/
-├── Cargo.toml                 # Rust workspace root (9 modular crates, v1.0.0)
+├── Cargo.toml                 # Rust workspace root (9 modular crates, v1.2.0)
 ├── assets/logo.png            # Official Open Football Manager emblem (512×512)
 ├── data/default_world/        # Moddable 32-club / 824-player JSON world data pack
 ├── docs/                      # Architecture, simulation model, schema, modding & 10k report

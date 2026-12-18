@@ -1,6 +1,6 @@
 {
   "name": "open-football-manager-app",
-  "version": "1.0.1",
+  "version": "1.2.0",
   "private": true,
   "description": "Open Football Manager v1.0.1 — Open-Source Deterministic Football Management Simulation",
   "author": "Open Football Manager Contributors",
@@ -13,7 +13,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "desktop": "vite build && electron .",
-    "dist:linux": "node scripts/write-gdrive-client.cjs && npm run build && electron-builder --linux AppImage --publish never",
+    "dist:linux": "node scripts/write-gdrive-client.cjs && npm run build && electron-builder --linux --publish never",
     "dist:mac": "node scripts/write-gdrive-client.cjs && npm run build && electron-builder --mac --publish never",
     "dist:win": "node scripts/write-gdrive-client.cjs && npm run build && electron-builder --win --publish never"
   },
@@ -36,6 +36,7 @@
   "build": {
     "appId": "org.openfootballmanager.app",
     "productName": "Open Football Manager",
+    "afterPack": "scripts/linux-after-pack.cjs",
     "directories": {
       "output": "release"
     },
@@ -50,6 +51,12 @@
       "target": [
         {
           "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
           "arch": [
             "x64"
           ]

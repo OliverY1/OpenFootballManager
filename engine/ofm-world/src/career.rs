@@ -293,7 +293,9 @@ pub fn compute_board_confidence(
     dressing_room_atmosphere: f32,
     current_matchday: u32,
     last_request_matchday: u32,
+    tier: u8,
 ) -> BoardConfidenceReport {
+    let target = club.board_expectation.label_for_tier(tier);
     let row = table.iter().find(|r| r.club_id == club.id);
     let pos = row.map(|r| r.position).unwrap_or((table.len() / 2).max(1) as u32);
     let played = row.map(|r| r.played).unwrap_or(0);
@@ -379,14 +381,14 @@ pub fn compute_board_confidence(
     let board_summary = if played < 3 {
         format!(
             "Early in the campaign — the board expects '{}' (top {} finish) and sustainable finances.",
-            club.board_expectation.label(),
+            target,
             expected
         )
     } else if pos <= expected && overall >= 72 {
         format!(
             "The board is delighted with {} place, outperforming the '{}' remit while keeping FFP {}.",
             pos_ord,
-            club.board_expectation.label(),
+            target,
             ffp_status
         )
     } else if in_relegation_zone && club.board_expectation == BoardExpectation::AvoidRelegation && pos > expected {
@@ -398,14 +400,18 @@ pub fn compute_board_confidence(
         format!(
             "Sitting {} leaves the club behind its '{}' objective (top {}). Results must improve quickly.",
             pos_ord,
-            club.board_expectation.label(),
+            target,
             expected
+        )
+    } else if pos <= expected {
+        format!(
+            "The board is satisfied with {} place, on track for the '{}' target.",
+            pos_ord, target
         )
     } else {
         format!(
-            "The board considers progress steady in {} place against the '{}' target.",
-            pos_ord,
-            club.board_expectation.label()
+            "Sitting {} is just short of the '{}' target (top {}) — the board expects a push up the table.",
+            pos_ord, target, expected
         )
     };
 

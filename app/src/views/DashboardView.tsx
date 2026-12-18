@@ -162,7 +162,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )}
 
       {/* 2. Primary Row (Equal Height): Matchday & Tactical Shape (7 cols) | League Standings (5 cols) */}
-      <div className="grid grid-cols-12 gap-3.5 items-stretch">
+      <div className="grid grid-cols-12 gap-3.5 items-stretch shrink-0">
         {/* Left: Unified Matchday Preparation & Starting XI Mini-Pitch */}
         <section className="col-span-12 lg:col-span-7 ofm-panel overflow-hidden flex flex-col">
           <div className="ofm-panel-head">
@@ -422,7 +422,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* 3. Secondary Row (Equal Height): Squad Leaders & Finances (6 cols) | Manager Inbox (6 cols) */}
-      <div className="grid grid-cols-12 gap-3.5 items-stretch flex-1 min-h-[260px]">
+      {/* grow + shrink-0 (auto basis): fills tall windows but never squeezes below content, so the page scrolls instead of clipping */}
+      <div className="grid grid-cols-12 gap-3.5 items-stretch grow shrink-0 min-h-[260px]">
         {/* Left: Key Performers + Clean Financial Summary Footer */}
         <section className="col-span-12 lg:col-span-6 ofm-panel overflow-hidden flex flex-col justify-between">
           <div>
@@ -458,14 +459,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </span>
                       </div>
                       <div className="text-xs text-[#9aa3b2] mt-0.5">
-                        Top Scorer • {pulse.top_scorer.appearances} Apps •{' '}
+                        Top Scorer • {pulse.top_scorer.appearances}{' '}
+                        {pulse.top_scorer.appearances === 1 ? 'App' : 'Apps'} •{' '}
                         <span className="font-mono-num">{pulse.top_scorer.xg.toFixed(2)} xG</span>
                       </div>
                     </div>
                   </div>
                   <div className="text-right font-mono-num shrink-0">
-                    <span className="font-display text-2xl font-bold text-[#5ce09e]">{pulse.top_scorer.goals}</span>
-                    <span className="ml-1.5 text-[11px] uppercase text-[#848d9e]">Goals</span>
+                    <span className="font-display text-2xl font-bold text-[#5ce09e]">{pulse.top_scorer.goals}</span>{' '}
+                    <span className="ml-1 text-[11px] uppercase text-[#848d9e]">
+                      {pulse.top_scorer.goals === 1 ? 'Goal' : 'Goals'}
+                    </span>
                   </div>
                 </button>
               )}
@@ -488,14 +492,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </span>
                       </div>
                       <div className="text-xs text-[#9aa3b2] mt-0.5">
-                        Playmaker • {pulse.top_assister.key_passes} Key Passes •{' '}
+                        Playmaker • {pulse.top_assister.key_passes}{' '}
+                        {pulse.top_assister.key_passes === 1 ? 'Key Pass' : 'Key Passes'} •{' '}
                         <span className="font-mono-num">{pulse.top_assister.xa.toFixed(2)} xA</span>
                       </div>
                     </div>
                   </div>
                   <div className="text-right font-mono-num shrink-0">
-                    <span className="font-display text-2xl font-bold text-[#6baee8]">{pulse.top_assister.assists}</span>
-                    <span className="ml-1.5 text-[11px] uppercase text-[#848d9e]">Assists</span>
+                    <span className="font-display text-2xl font-bold text-[#6baee8]">{pulse.top_assister.assists}</span>{' '}
+                    <span className="ml-1 text-[11px] uppercase text-[#848d9e]">
+                      {pulse.top_assister.assists === 1 ? 'Assist' : 'Assists'}
+                    </span>
                   </div>
                 </button>
               )}
@@ -526,8 +533,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <div className="text-right font-mono-num shrink-0">
                     <span className="font-display text-2xl font-bold text-[#e0b248]">
                       {pulse.top_rated.avg_rating > 0 ? pulse.top_rated.avg_rating.toFixed(2) : pulse.top_rated.ca}
-                    </span>
-                    <span className="ml-1.5 text-[11px] uppercase text-[#848d9e]">
+                    </span>{' '}
+                    <span className="ml-1 text-[11px] uppercase text-[#848d9e]">
                       {pulse.top_rated.avg_rating > 0 ? 'Rating' : 'CA'}
                     </span>
                   </div>

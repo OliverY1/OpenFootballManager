@@ -11,5 +11,5 @@ echo "Building Linux AppImage..."
 cd "$ROOT_DIR/app"
 npm run dist:linux
 
-echo "Done! Linux AppImage created at:"
-ls -lh "$ROOT_DIR/app/release/"*.AppImage
+echo "Done! Linux packages created at:"
+ls -lh "$ROOT_DIR/app/release/"*.AppImage "$ROOT_DIR/app/release/"*.tar.gz

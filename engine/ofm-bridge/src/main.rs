@@ -798,6 +798,14 @@ impl BridgeState {
                     .collect();
 
                 targets.sort_by(|a, b| {
+                    if sort_by == "club" {
+                        // Free agents always sort after club players, whichever direction is chosen.
+                        let a_free = a["is_free_agent"].as_bool().unwrap_or(false);
+                        let b_free = b["is_free_agent"].as_bool().unwrap_or(false);
+                        if a_free != b_free {
+                            return a_free.cmp(&b_free);
+                        }
+                    }
                     let ord = match sort_by {
                         "pa" => a["sort_pa"]
                             .as_u64()
@@ -823,6 +831,17 @@ impl BridgeState {
                             .as_str()
                             .unwrap_or("")
                             .cmp(b["name"].as_str().unwrap_or("")),
+                        "club" => a["club_name"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .cmp(&b["club_name"].as_str().unwrap_or("").to_lowercase())
+                            .then_with(|| {
+                                a["name"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .cmp(b["name"].as_str().unwrap_or(""))
+                            }),
                         _ => a["sort_ca"]
                             .as_u64()
                             .unwrap_or(0)

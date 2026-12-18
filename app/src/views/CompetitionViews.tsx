@@ -571,8 +571,9 @@ export const TransfersView: React.FC<{
   const [pos, setPos] = useState('ALL');
   const [leagueFilter, setLeagueFilter] = useState('ALL');
   const [maxValue, setMaxValue] = useState<string>('0');
+  const [maxAge, setMaxAge] = useState<string>('0');
   const [listedOnly, setListedOnly] = useState(false);
-  const [sortBy, setSortBy] = useState<'ca' | 'pa' | 'value' | 'age' | 'knowledge' | 'name'>('ca');
+  const [sortBy, setSortBy] = useState<'ca' | 'pa' | 'value' | 'age' | 'knowledge' | 'name' | 'club'>('ca');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState<number>(1);
   const [market, setMarket] = useState<any>(null);
@@ -585,12 +586,14 @@ export const TransfersView: React.FC<{
   const loadMarket = async (overridePage?: number) => {
     try {
       const parsedMaxVal = Number.parseInt(maxValue, 10);
+      const parsedMaxAge = Number.parseInt(maxAge, 10);
       const res = await rpc<any>('get_transfer_market', {
         query,
         position: pos,
         league_id: leagueFilter,
         free_agents_only: leagueFilter === 'FREE',
         max_value: parsedMaxVal > 0 ? parsedMaxVal : undefined,
+        max_age: parsedMaxAge > 0 ? parsedMaxAge : undefined,
         listed_only: listedOnly,
         sort_by: sortBy,
         sort_dir: sortDir,
@@ -606,19 +609,19 @@ export const TransfersView: React.FC<{
 
   useEffect(() => {
     loadMarket(1);
-  }, [pos, leagueFilter, maxValue, listedOnly, sortBy, sortDir]);
+  }, [pos, leagueFilter, maxValue, maxAge, listedOnly, sortBy, sortDir]);
 
-  const toggleSort = (col: 'ca' | 'pa' | 'value' | 'age' | 'knowledge' | 'name') => {
+  const toggleSort = (col: 'ca' | 'pa' | 'value' | 'age' | 'knowledge' | 'name' | 'club') => {
     if (sortBy === col) {
       setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
     } else {
       setSortBy(col);
-      setSortDir(col === 'name' || col === 'age' ? 'asc' : 'desc');
+      setSortDir(col === 'name' || col === 'age' || col === 'club' ? 'asc' : 'desc');
     }
   };
 
   const renderSortTh = (
-    col: 'ca' | 'pa' | 'value' | 'age' | 'knowledge' | 'name',
+    col: 'ca' | 'pa' | 'value' | 'age' | 'knowledge' | 'name' | 'club',
     label: string,
     alignRight = false
   ) => (
@@ -846,6 +849,19 @@ export const TransfersView: React.FC<{
                 <option value="10000000">Max $10M</option>
                 <option value="25000000">Max $25M</option>
               </select>
+              <select
+                aria-label="Maximum age filter"
+                value={maxAge}
+                onChange={(e) => setMaxAge(e.target.value)}
+                className="ofm-select"
+              >
+                <option value="0">Any Age</option>
+                {[18, 21, 23, 25, 28, 30, 33].map((a) => (
+                  <option key={a} value={String(a)}>
+                    Max Age {a}
+                  </option>
+                ))}
+              </select>
               <label className="inline-flex items-center gap-1.5 text-xs text-[#d8dce3] cursor-pointer px-1">
                 <input
                   type="checkbox"
@@ -897,7 +913,7 @@ export const TransfersView: React.FC<{
                     {renderSortTh('name', 'Player')}
                     <th scope="col" className="py-2 px-2 text-left">Pos</th>
                     {renderSortTh('age', 'Age', true)}
-                    <th scope="col" className="py-2 px-2 text-left">Club</th>
+                    {renderSortTh('club', 'Club')}
                     <th scope="col" className="py-2 px-2 text-center">Rec</th>
                     {renderSortTh('knowledge', 'Know', true)}
                     {renderSortTh('ca', 'CA Est.', true)}
@@ -1082,11 +1098,20 @@ export const TransfersView: React.FC<{
                 incomingBids.map((b) => (
                   <div key={b.id} className="p-3.5 flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-bold text-white">
-                        {b.buyer_club_name} → {b.player_name} ({b.player_position})
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        {b.is_loan && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-[#172330] border border-[#2f5a85] text-[#6baee8]">
+                            Loan
+                          </span>
+                        )}
+                        <span>
+                          {b.buyer_club_name} → {b.player_name} ({b.player_position})
+                        </span>
                       </div>
                       <div className="text-[11px] font-mono-num text-[#9da4b0] mt-0.5">
-                        Offer: <span className="text-[#5ce09e] font-bold">{formatMoney(b.offered_fee)}</span> •{' '}
+                        {b.is_loan ? 'Loan fee' : 'Offer'}:{' '}
+                        <span className="text-[#5ce09e] font-bold">{formatMoney(b.offered_fee)}</span> • Wage:{' '}
+                        <span className="text-[#e2e7f0] font-bold">{formatMoney(b.proposed_wage)}/w</span> •{' '}
                         {b.date}
                       </div>
                     </div>

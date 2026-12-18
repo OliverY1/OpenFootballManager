@@ -92,7 +92,7 @@ export const FirstTimeSetupView: React.FC<FirstTimeSetupViewProps> = ({
                 </p>
               </div>
             </div>
-            <span className="font-mono-num text-xs text-[#7c8594]">v1.0.0</span>
+            <span className="font-mono-num text-xs text-[#7c8594]">v1.2.0</span>
           </div>
 
           {/* Two-Column Setup Form */}

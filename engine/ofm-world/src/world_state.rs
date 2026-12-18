@@ -64,6 +64,8 @@ fn expectation_for_rank(rank: usize, n: usize) -> BoardExpectation {
 
 /// Cost of one facility level, as the board charges the user for a training upgrade.
 const FACILITY_UPGRADE_COST: i64 = 3_500_000;
+/// Maximum registered senior squad size for any club (user or AI).
+pub const MAX_SQUAD_SIZE: usize = 32;
 
 fn default_cup_name() -> String {
     "Valoria FA Cup".to_string()
@@ -876,7 +878,8 @@ impl WorldState {
                         w.finances.transfer_budget += 2_000_000;
                     }
                     if winner_id == self.user_club_id {
-                        self.record_user_finance(
+                        self.record_user_finance_on(
+                            &latest_date,
                             FinanceCategory::PrizeMoney,
                             4_000_000,
                             format!("{} Winner Prize Money", self.cup_name),
@@ -886,7 +889,8 @@ impl WorldState {
                         ru.finances.balance += 1_800_000;
                     }
                     if runner_up_id == self.user_club_id {
-                        self.record_user_finance(
+                        self.record_user_finance_on(
+                            &latest_date,
                             FinanceCategory::PrizeMoney,
                             1_800_000,
                             format!("{} Runner-Up Prize Money", self.cup_name),
@@ -1986,6 +1990,7 @@ impl WorldState {
             dyn_rep.dressing_room_atmosphere_pct as f32 / 100.0,
             self.current_matchday,
             self.last_board_request_matchday,
+            self.user_competition().tier,
         )
     }
 
@@ -2593,6 +2598,7 @@ impl WorldState {
             opp_club,
             &table,
             conf.overall_score,
+            self.user_competition().tier,
         )
     }
 
@@ -3104,6 +3110,10 @@ impl WorldState {
             self.incoming_bids[idx].status = IncomingBidStatus::Rejected;
             return Err(format!("{} can no longer finance this deal under FFP.", bid.buyer_club_name));
         }
+        if self.club_squad(&bid.buyer_club_id).len() >= MAX_SQUAD_SIZE {
+            self.incoming_bids[idx].status = IncomingBidStatus::Rejected;
+            return Err(format!("{} no longer have room in their squad for this deal.", bid.buyer_club_name));
+        }
 
         let year = self.current_year();
         let user_club_name = self
@@ -3126,7 +3136,12 @@ impl WorldState {
         self.record_user_finance(
             FinanceCategory::TransferFee,
             bid.offered_fee,
-            format!("Sale of {} to {}", bid.player_name, bid.buyer_club_name),
+            format!(
+                "{} of {} to {}",
+                if bid.is_loan { "Loan fee" } else { "Sale" },
+                bid.player_name,
+                bid.buyer_club_name
+            ),
         );
 
         let used_nums: Vec<u8> = self
@@ -3178,7 +3193,7 @@ impl WorldState {
             to_club_name: bid.buyer_club_name.clone(),
             fee: bid.offered_fee,
             weekly_wage: bid.proposed_wage,
-            is_loan: false,
+            is_loan: bid.is_loan,
         });
 
         // Re-pick user tactics cleanly if sold player was in starting XI
@@ -3193,12 +3208,21 @@ impl WorldState {
             }
         }
 
-        let msg = format!(
-            "{} sold to {} for ${:.2}M (75% added to transfer budget).",
-            bid.player_name,
-            bid.buyer_club_name,
-            bid.offered_fee as f64 / 1_000_000.0
-        );
+        let msg = if bid.is_loan {
+            format!(
+                "{} loaned to {} until the end of the season for a ${:.2}M fee (75% added to transfer budget); they cover the wages.",
+                bid.player_name,
+                bid.buyer_club_name,
+                bid.offered_fee as f64 / 1_000_000.0
+            )
+        } else {
+            format!(
+                "{} sold to {} for ${:.2}M (75% added to transfer budget).",
+                bid.player_name,
+                bid.buyer_club_name,
+                bid.offered_fee as f64 / 1_000_000.0
+            )
+        };
         self.news.insert(
             0,
             NewsItem {
@@ -3532,8 +3556,15 @@ impl WorldState {
                 + est_gate;
             let wage_share = if tier == 1 { 0.66 } else { 0.70 };
             let affordable = (annual_revenue as f64 * wage_share / 52.0) as i64;
-            let in_debt = club.finances.balance < 0;
-            let floor = if in_debt { wage_bill } else { wage_bill * 105 / 100 };
+            // Clubs in debt must trim ~8% of their wage bill a season (renewal cuts and releases);
+            // clubs with a thin cash cushion get no headroom above their current bill.
+            let floor = if club.finances.balance < 0 {
+                wage_bill * 92 / 100
+            } else if club.finances.balance < annual_revenue / 4 {
+                wage_bill
+            } else {
+                wage_bill * 105 / 100
+            };
             let wage_budget = affordable.max(floor);
             club.finances.wage_budget_weekly = (wage_budget + 4_999) / 5_000 * 5_000;
 
@@ -4152,6 +4183,19 @@ impl WorldState {
             return TransferOfferResponse {
                 accepted: false,
                 message: "Free agents cannot be signed on loan — sign them on a permanent free transfer.".to_string(),
+                record: None,
+            };
+        }
+
+        // Squad registration limit: no club can grow beyond MAX_SQUAD_SIZE senior players
+        let buyer_squad_size = self.club_squad(&buyer.id).len();
+        if buyer_squad_size >= MAX_SQUAD_SIZE {
+            return TransferOfferResponse {
+                accepted: false,
+                message: format!(
+                    "Squad is full ({}/{} registered players). Sell, loan out or release a player first.",
+                    buyer_squad_size, MAX_SQUAD_SIZE
+                ),
                 record: None,
             };
         }

@@ -156,10 +156,10 @@ pub fn choose_ball_carrier_action(
         } else {
             finishing
         };
-        let min_viable_xg = 0.055;
+        let min_viable_xg = 0.048;
         if xg >= min_viable_xg && angle > 0.18 {
             best_shoot_score = 2.38
-                + xg * 5.2
+                + xg * 6.0
                 + beh.shoot_tendency * 0.55
                 + skill * 0.72
                 + mentality * 0.28
