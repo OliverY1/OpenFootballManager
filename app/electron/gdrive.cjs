@@ -1,16 +1,23 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const os = require('os');
 const path = require('path');
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const FOLDER_NAME = 'OpenFootballManager';
+
+let activeAuthCancel = null;
 
 function sanitizeSlotName(name) {
   const cleaned = String(name || '')
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .trim();
   return cleaned || 'career_save';
+}
+
+function prefsPath(savesDir) {
+  return path.join(savesDir, '.ofm_prefs.json');
 }
 
 function configPath(savesDir) {
@@ -35,27 +42,131 @@ function writeJsonSecure(filePath, obj) {
   fs.writeFileSync(filePath, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode: 0o600 });
 }
 
+function getPrefs(savesDir) {
+  const saved = readJsonSafe(prefsPath(savesDir)) || {};
+  return {
+    setupCompleted: Boolean(saved.setupCompleted),
+    managerName: typeof saved.managerName === 'string' && saved.managerName.trim() ? saved.managerName.trim() : '',
+    managerNationality:
+      typeof saved.managerNationality === 'string' && saved.managerNationality.trim()
+        ? saved.managerNationality.trim()
+        : 'Valoria',
+    preferredFormation:
+      typeof saved.preferredFormation === 'string' && saved.preferredFormation.trim()
+        ? saved.preferredFormation.trim()
+        : '4-3-3',
+    defaultSaveStorage: saved.defaultSaveStorage === 'gdrive' ? 'gdrive' : 'local',
+  };
+}
+
+function savePrefs(savesDir, incoming) {
+  const cur = getPrefs(savesDir);
+  const next = {
+    setupCompleted: incoming.setupCompleted !== undefined ? Boolean(incoming.setupCompleted) : cur.setupCompleted,
+    managerName:
+      typeof incoming.managerName === 'string' ? incoming.managerName.trim().slice(0, 48) : cur.managerName,
+    managerNationality:
+      typeof incoming.managerNationality === 'string' && incoming.managerNationality.trim()
+        ? incoming.managerNationality.trim().slice(0, 48)
+        : cur.managerNationality,
+    preferredFormation:
+      typeof incoming.preferredFormation === 'string' && incoming.preferredFormation.trim()
+        ? incoming.preferredFormation.trim()
+        : cur.preferredFormation,
+    defaultSaveStorage:
+      incoming.defaultSaveStorage === 'gdrive' || incoming.defaultSaveStorage === 'local'
+        ? incoming.defaultSaveStorage
+        : cur.defaultSaveStorage,
+  };
+  writeJsonSecure(prefsPath(savesDir), next);
+  return next;
+}
+
+function detectSyncedDriveFolder() {
+  const home = os.homedir();
+  const candidates = [];
+
+  if (process.platform === 'win32') {
+    candidates.push('G:\\My Drive', 'H:\\My Drive', path.join(home, 'Google Drive'), path.join(home, 'GoogleDrive'));
+  } else if (process.platform === 'darwin') {
+    const cloudStorage = path.join(home, 'Library', 'CloudStorage');
+    try {
+      if (fs.existsSync(cloudStorage)) {
+        for (const entry of fs.readdirSync(cloudStorage)) {
+          if (entry.startsWith('GoogleDrive-')) {
+            const myDrive = path.join(cloudStorage, entry, 'My Drive');
+            candidates.push(fs.existsSync(myDrive) ? myDrive : path.join(cloudStorage, entry));
+          }
+        }
+      }
+    } catch {
+      // ignore permission errors
+    }
+    candidates.push(path.join(home, 'Google Drive'));
+  } else {
+    // Linux: GNOME Online Accounts GVFS mount, Insync, rclone, or ~/GoogleDrive
+    try {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+      if (uid !== null) {
+        const gvfs = `/run/user/${uid}/gvfs`;
+        if (fs.existsSync(gvfs)) {
+          for (const entry of fs.readdirSync(gvfs)) {
+            if (entry.startsWith('google-drive:')) {
+              candidates.push(path.join(gvfs, entry));
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    candidates.push(
+      path.join(home, 'Google Drive'),
+      path.join(home, 'GoogleDrive'),
+      path.join(home, 'google-drive'),
+      path.join(home, 'Insync')
+    );
+  }
+
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+        return dir;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
 function getEffectiveConfig(savesDir) {
   const saved = readJsonSafe(configPath(savesDir)) || {};
   const clientId = (process.env.OFM_GDRIVE_CLIENT_ID || saved.clientId || '').trim();
   const clientSecret = (process.env.OFM_GDRIVE_CLIENT_SECRET || saved.clientSecret || '').trim();
-  return { clientId, clientSecret };
+  const folderPath = typeof saved.folderPath === 'string' && saved.folderPath.trim() ? saved.folderPath.trim() : null;
+  return { clientId, clientSecret, folderPath };
 }
 
 function getStatus(savesDir) {
   const cfg = getEffectiveConfig(savesDir);
   const auth = readJsonSafe(authPath(savesDir));
   const configured = cfg.clientId.length > 0;
-  const connected = Boolean(configured && auth && (auth.refresh_token || auth.access_token));
-  const clientIdHint = cfg.clientId
-    ? `${cfg.clientId.slice(0, 14)}…${cfg.clientId.slice(-18)}`
-    : '';
+  const oauthConnected = Boolean(configured && auth && (auth.refresh_token || auth.access_token));
+  const folderValid = Boolean(cfg.folderPath && fs.existsSync(cfg.folderPath));
+  const mode = oauthConnected ? 'oauth' : folderValid ? 'folder' : null;
+  const connected = mode !== null;
+  const clientIdHint = cfg.clientId ? `${cfg.clientId.slice(0, 14)}…${cfg.clientId.slice(-18)}` : '';
   return {
     configured,
     connected,
-    email: auth?.email || null,
-    displayName: auth?.displayName || null,
+    mode,
+    email: oauthConnected ? auth?.email || null : null,
+    displayName: oauthConnected ? auth?.displayName || null : null,
+    folderPath: folderValid ? cfg.folderPath : null,
+    detectedFolder: detectSyncedDriveFolder(),
     clientIdHint,
+    authInProgress: activeAuthCancel !== null,
   };
 }
 
@@ -68,24 +179,56 @@ function saveConfig(savesDir, { clientId, clientSecret }) {
   if (!cleanId.includes('.apps.googleusercontent.com')) {
     throw new Error('Client ID should end with .apps.googleusercontent.com (Desktop App OAuth client).');
   }
+  const existing = readJsonSafe(configPath(savesDir)) || {};
   writeJsonSecure(configPath(savesDir), {
+    ...existing,
     clientId: cleanId,
     clientSecret: cleanSecret,
   });
   return getStatus(savesDir);
 }
 
+function setFolderPath(savesDir, folderPath) {
+  const clean = String(folderPath || '').trim();
+  if (!clean) {
+    throw new Error('Please choose a valid Google Drive folder.');
+  }
+  if (!fs.existsSync(clean) || !fs.statSync(clean).isDirectory()) {
+    throw new Error('Selected folder does not exist or is not accessible.');
+  }
+  const subDir = path.basename(clean) === FOLDER_NAME ? clean : path.join(clean, FOLDER_NAME);
+  fs.mkdirSync(subDir, { recursive: true });
+  const existing = readJsonSafe(configPath(savesDir)) || {};
+  writeJsonSecure(configPath(savesDir), {
+    ...existing,
+    folderPath: subDir,
+  });
+  return getStatus(savesDir);
+}
+
+function cancelConnect() {
+  if (activeAuthCancel) {
+    activeAuthCancel();
+    activeAuthCancel = null;
+    return true;
+  }
+  return false;
+}
+
 function base64Url(buf) {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-async function connect(savesDir, openExternalFn) {
+async function connect(savesDir, openExternalFn, onFocusWindowFn) {
   const cfg = getEffectiveConfig(savesDir);
   if (!cfg.clientId) {
     throw new Error(
-      'Google Drive OAuth Client ID is not configured yet. Open Google Drive Setup and enter your Desktop OAuth Client ID.'
+      'NEED_OAUTH_CLIENT_ID: Enter your Google Desktop OAuth Client ID once to enable 1-click browser sign-in, or select a synced Google Drive folder.'
     );
   }
+
+  // Cancel any prior stuck sign-in attempt cleanly
+  cancelConnect();
 
   const codeVerifier = base64Url(crypto.randomBytes(32));
   const codeChallenge = base64Url(crypto.createHash('sha256').update(codeVerifier).digest());
@@ -97,6 +240,7 @@ async function connect(savesDir, openExternalFn) {
     const finish = (err, code) => {
       if (settled) return;
       settled = true;
+      activeAuthCancel = null;
       clearTimeout(timeoutId);
       try {
         server.close();
@@ -106,6 +250,8 @@ async function connect(savesDir, openExternalFn) {
       if (err) reject(err);
       else resolve(code);
     };
+
+    activeAuthCancel = () => finish(new Error('Google sign-in cancelled.'));
 
     server = http.createServer((req, res) => {
       try {
@@ -121,9 +267,10 @@ async function connect(savesDir, openExternalFn) {
         if (errParam) {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end(
-            '<html><body style="background:#0e1014;color:#f3f5f8;font-family:sans-serif;padding:40px;text-align:center;"><h2>Sign-In Cancelled</h2><p>You may close this browser tab and return to Open Football Manager.</p></body></html>'
+            '<html><body style="background:#0e1014;color:#f3f5f8;font-family:system-ui,sans-serif;padding:48px;text-align:center;"><h2 style="color:#f09294;">Sign-In Cancelled</h2><p style="color:#b4bcc9;">You may close this tab and return to Open Football Manager.</p></body></html>'
           );
-          finish(new Error(`Google sign-in denied: ${errParam}`));
+          if (typeof onFocusWindowFn === 'function') onFocusWindowFn();
+          finish(new Error(`Google sign-in cancelled (${errParam}).`));
           return;
         }
         if (!code || retState !== state) {
@@ -134,8 +281,9 @@ async function connect(savesDir, openExternalFn) {
         }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(
-          '<html><body style="background:#0e1014;color:#f3f5f8;font-family:sans-serif;padding:40px;text-align:center;"><h2 style="color:#5ce09e;">Google Drive Connected</h2><p>Open Football Manager is now linked to your Google Drive. You may close this tab.</p></body></html>'
+          '<html><body style="background:#0e1014;color:#f3f5f8;font-family:system-ui,sans-serif;padding:48px;text-align:center;"><div style="max-width:420px;margin:0 auto;padding:28px;background:#161920;border:1px solid #292e3a;border-radius:6px;"><h2 style="color:#5ce09e;margin-top:0;">Google Drive Connected</h2><p style="color:#c5ccd8;line-height:1.5;">Open Football Manager is now linked to your Google Drive. Returning to the game — you can close this browser tab.</p></div></body></html>'
         );
+        if (typeof onFocusWindowFn === 'function') onFocusWindowFn();
         finish(null, code);
       } catch (e) {
         finish(e);
@@ -143,7 +291,7 @@ async function connect(savesDir, openExternalFn) {
     });
 
     const timeoutId = setTimeout(() => {
-      finish(new Error('Google sign-in timed out after 3 minutes.'));
+      finish(new Error('Google sign-in timed out after 3 minutes. Try again when ready.'));
     }, 180_000);
 
     server.on('error', (err) => finish(err));
@@ -203,7 +351,7 @@ async function connect(savesDir, openExternalFn) {
       displayName = about?.user?.displayName || null;
     }
   } catch {
-    // non-fatal; account info is optional
+    // non-fatal
   }
 
   const authRecord = {
@@ -218,6 +366,7 @@ async function connect(savesDir, openExternalFn) {
 }
 
 async function disconnect(savesDir) {
+  cancelConnect();
   const auth = readJsonSafe(authPath(savesDir));
   if (auth?.access_token) {
     try {
@@ -234,6 +383,11 @@ async function disconnect(savesDir) {
     }
   } catch {
     // ignore
+  }
+  const existingCfg = readJsonSafe(configPath(savesDir));
+  if (existingCfg && existingCfg.folderPath) {
+    delete existingCfg.folderPath;
+    writeJsonSecure(configPath(savesDir), existingCfg);
   }
   return getStatus(savesDir);
 }
@@ -315,10 +469,35 @@ async function uploadSave(savesDir, { slotName, meta }) {
     throw new Error(`Local save file ${fileName} not found before cloud upload.`);
   }
   const fileBuf = fs.readFileSync(localPath);
+  const st = getStatus(savesDir);
+
+  if (st.mode === 'folder' && st.folderPath) {
+    fs.mkdirSync(st.folderPath, { recursive: true });
+    const dest = path.join(st.folderPath, fileName);
+    const tmp = `${dest}.tmp`;
+    fs.writeFileSync(tmp, fileBuf);
+    fs.renameSync(tmp, dest);
+    const metaPayload = {
+      slot_name: cleanSlot,
+      user_club_name: String(meta?.user_club_name || cleanSlot),
+      season: Number(meta?.season) || 2026,
+      current_matchday: Number(meta?.current_matchday) || 1,
+      current_date: String(meta?.current_date || ''),
+      modified_time: new Date().toISOString(),
+    };
+    fs.writeFileSync(path.join(st.folderPath, `${cleanSlot}.meta.json`), JSON.stringify(metaPayload, null, 2), 'utf8');
+    return {
+      fileId: dest,
+      slot_name: cleanSlot,
+      name: fileName,
+      modified_time: metaPayload.modified_time,
+      size: fileBuf.length,
+    };
+  }
+
   const token = await ensureValidAccessToken(savesDir);
   const folderId = await ensureAppFolder(token);
 
-  // Check if a file with this slot name already exists in the folder
   const q = encodeURIComponent(`name = '${fileName}' and '${folderId}' in parents and trashed = false`);
   const findRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -372,6 +551,33 @@ async function uploadSave(savesDir, { slotName, meta }) {
 }
 
 async function listSaves(savesDir) {
+  const st = getStatus(savesDir);
+
+  if (st.mode === 'folder' && st.folderPath) {
+    if (!fs.existsSync(st.folderPath)) return [];
+    const out = [];
+    for (const entry of fs.readdirSync(st.folderPath)) {
+      if (!entry.endsWith('.db')) continue;
+      const fullPath = path.join(st.folderPath, entry);
+      const stat = fs.statSync(fullPath);
+      const slot = sanitizeSlotName(entry.replace(/\.db$/i, ''));
+      const meta = readJsonSafe(path.join(st.folderPath, `${slot}.meta.json`)) || {};
+      out.push({
+        id: fullPath,
+        slot_name: slot,
+        name: entry,
+        user_club_name: meta.user_club_name || slot,
+        season: Number(meta.season) || 2026,
+        current_matchday: Number(meta.current_matchday) || 1,
+        current_date: meta.current_date || stat.mtime.toISOString().slice(0, 10),
+        modified_time: meta.modified_time || stat.mtime.toISOString(),
+        size: stat.size,
+      });
+    }
+    out.sort((a, b) => b.modified_time.localeCompare(a.modified_time));
+    return out;
+  }
+
   const token = await ensureValidAccessToken(savesDir);
   const folderId = await ensureAppFolder(token);
   const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
@@ -404,17 +610,30 @@ async function listSaves(savesDir) {
 }
 
 async function downloadSave(savesDir, { fileId, slotName }) {
-  if (!fileId) throw new Error('Missing Google Drive file ID.');
+  if (!fileId) throw new Error('Missing Google Drive file reference.');
   const cleanSlot = sanitizeSlotName(slotName);
-  const token = await ensureValidAccessToken(savesDir);
-  const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
-    { headers: { Authorization: `Bearer ${token}` } }
-  );
-  if (!res.ok) {
-    throw new Error(`Google Drive download failed (HTTP ${res.status}).`);
+  const st = getStatus(savesDir);
+
+  let buf;
+  if (st.mode === 'folder' && st.folderPath) {
+    const resolved = path.resolve(fileId);
+    const allowedDir = path.resolve(st.folderPath);
+    if (!resolved.startsWith(allowedDir + path.sep) || !fs.existsSync(resolved)) {
+      throw new Error('Synced Google Drive save file could not be read.');
+    }
+    buf = fs.readFileSync(resolved);
+  } else {
+    const token = await ensureValidAccessToken(savesDir);
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!res.ok) {
+      throw new Error(`Google Drive download failed (HTTP ${res.status}).`);
+    }
+    buf = Buffer.from(await res.arrayBuffer());
   }
-  const buf = Buffer.from(await res.arrayBuffer());
+
   if (buf.length < 16 || buf.subarray(0, 15).toString('utf8') !== 'SQLite format 3') {
     throw new Error('Downloaded file is not a valid SQLite career database.');
   }
@@ -434,9 +653,13 @@ async function downloadSave(savesDir, { fileId, slotName }) {
 }
 
 module.exports = {
+  getPrefs,
+  savePrefs,
   getStatus,
   saveConfig,
+  setFolderPath,
   connect,
+  cancelConnect,
   disconnect,
   uploadSave,
   listSaves,

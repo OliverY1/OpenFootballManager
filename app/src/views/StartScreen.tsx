@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Play, FolderOpen, RefreshCw, Database, HardDrive, Cloud } from 'lucide-react';
+import { Play, FolderOpen, RefreshCw, Database, HardDrive, Cloud, Settings, User } from 'lucide-react';
 import { BRIDGE_PORT, rpc, formatMoney } from '../api';
-import type { CloudSaveSlot, CloudStatus, ClubSummary, CompetitionInfo, DashboardData, SaveSlot } from '../types';
+import type { CloudSaveSlot, CloudStatus, ClubSummary, CompetitionInfo, DashboardData, SaveSlot, UserPrefs } from '../types';
 import { ClubCrest } from '../components/ClubCrest';
+import { GoogleDriveConnectCard } from '../components/GoogleDriveConnectCard';
 
 interface PackReport {
   dir_name: string;
@@ -18,23 +19,29 @@ interface PackReport {
 }
 
 interface StartScreenProps {
+  prefs: UserPrefs;
+  cloudStatus: CloudStatus | null;
+  onCloudStatusChange: (next: CloudStatus) => void;
+  onOpenPreferences: () => void;
   onEnterCareer: (dash: DashboardData, packId?: string) => void;
 }
 
-export const StartScreen: React.FC<StartScreenProps> = ({ onEnterCareer }) => {
+export const StartScreen: React.FC<StartScreenProps> = ({
+  prefs,
+  cloudStatus,
+  onCloudStatusChange,
+  onOpenPreferences,
+  onEnterCareer,
+}) => {
   const [packs, setPacks] = useState<PackReport[]>([]);
   const [selectedPack, setSelectedPack] = useState<string>('default_world');
   const [clubs, setClubs] = useState<ClubSummary[]>([]);
   const [competitions, setCompetitions] = useState<CompetitionInfo[]>([]);
   const [selectedLeague, setSelectedLeague] = useState<string>('');
   const [saves, setSaves] = useState<SaveSlot[]>([]);
-  const [saveSource, setSaveSource] = useState<'local' | 'gdrive'>('local');
-  const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
+  const [saveSource, setSaveSource] = useState<'local' | 'gdrive'>(prefs.defaultSaveStorage);
   const [cloudSaves, setCloudSaves] = useState<CloudSaveSlot[]>([]);
   const [cloudLoading, setCloudLoading] = useState<boolean>(false);
-  const [showCloudSetup, setShowCloudSetup] = useState<boolean>(false);
-  const [cloudClientId, setCloudClientId] = useState<string>('');
-  const [cloudClientSecret, setCloudClientSecret] = useState<string>('');
   const [selectedClub, setSelectedClub] = useState<string>('');
   const [seed, setSeed] = useState<string>('20260808');
   const [engineVersion, setEngineVersion] = useState<string>('');
@@ -76,7 +83,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onEnterCareer }) => {
         window.ofmCloud
           .getStatus()
           .then((st) => {
-            setCloudStatus(st);
+            onCloudStatusChange(st);
             if (st.connected) {
               window.ofmCloud?.listSaves().then(setCloudSaves).catch(() => {});
             }
@@ -94,6 +101,18 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onEnterCareer }) => {
     loadData();
   }, []);
 
+  useEffect(() => {
+    setSaveSource(prefs.defaultSaveStorage);
+  }, [prefs.defaultSaveStorage]);
+
+  useEffect(() => {
+    if (cloudStatus?.connected && window.ofmCloud) {
+      window.ofmCloud.listSaves().then(setCloudSaves).catch(() => {});
+    } else {
+      setCloudSaves([]);
+    }
+  }, [cloudStatus?.connected, cloudStatus?.mode, cloudStatus?.folderPath]);
+
   const handleStart = async () => {
     if (!selectedClub || launching) return;
     setLaunching(true);
@@ -105,6 +124,9 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onEnterCareer }) => {
         pack_id: selectedPack,
         club_id: selectedClub,
         seed: numSeed,
+        manager_name: prefs.managerName || 'Alex Vance',
+        manager_nationality: prefs.managerNationality || 'Valoria',
+        preferred_formation: prefs.preferredFormation || '4-3-3',
       });
       onEnterCareer(dash, selectedPack);
     } catch (e: any) {
@@ -132,7 +154,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onEnterCareer }) => {
     setError('');
     try {
       const st = await window.ofmCloud.getStatus();
-      setCloudStatus(st);
+      onCloudStatusChange(st);
       if (st.connected) {
         const list = await window.ofmCloud.listSaves();
         setCloudSaves(list);
@@ -146,43 +168,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onEnterCareer }) => {
     }
   };
 
-  const handleSaveCloudConfig = async () => {
-    if (!window.ofmCloud) return;
-    setError('');
-    try {
-      const st = await window.ofmCloud.saveConfig({
-        clientId: cloudClientId,
-        clientSecret: cloudClientSecret,
-      });
-      setCloudStatus(st);
-      setShowCloudSetup(false);
-    } catch (e: any) {
-      setError(e?.message || 'Invalid Google OAuth Client ID');
-    }
-  };
-
-  const handleConnectDrive = async () => {
-    if (!window.ofmCloud) return;
-    setCloudLoading(true);
-    setError('');
-    try {
-      const st = await window.ofmCloud.connect();
-      setCloudStatus(st);
-      if (st.connected) {
-        const list = await window.ofmCloud.listSaves();
-        setCloudSaves(list);
-      }
-    } catch (e: any) {
-      setError(e?.message || 'Google Drive sign-in failed');
-    } finally {
-      setCloudLoading(false);
-    }
-  };
-
   const handleDisconnectDrive = async () => {
     if (!window.ofmCloud) return;
     const st = await window.ofmCloud.disconnect();
-    setCloudStatus(st);
+    onCloudStatusChange(st);
     setCloudSaves([]);
   };
 
@@ -231,7 +220,30 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onEnterCareer }) => {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onOpenPreferences}
+            title="Edit Manager Name & Default Save Storage"
+            className="ofm-btn py-1.5 px-3 text-xs"
+          >
+            <User className="w-3.5 h-3.5 text-[#5ce09e]" />
+            <span className="font-bold text-white max-w-[140px] truncate">{prefs.managerName || 'Manager'}</span>
+            <span className="text-[#4b5568]">|</span>
+            {prefs.defaultSaveStorage === 'gdrive' ? (
+              <span className="inline-flex items-center gap-1 text-[#6baee8]">
+                <Cloud className="w-3.5 h-3.5" />
+                Drive
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[#b4bcc9]">
+                <HardDrive className="w-3.5 h-3.5" />
+                Local
+              </span>
+            )}
+            <Settings className="w-3.5 h-3.5 text-[#848d9e] ml-0.5" />
+          </button>
+
           {packs.length > 0 && (
             <div className="flex items-center gap-2 px-2.5 py-1 bg-[#181c24] border border-[#292e3a] rounded-[4px] text-xs">
               <Database className="w-3.5 h-3.5 text-[#5ce09e]" />
@@ -452,6 +464,25 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onEnterCareer }) => {
                       </span>
                       <span className="text-sm font-bold text-white">{activeClub.board_expectation}</span>
                     </div>
+
+                    <div className="ofm-well px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <span className="text-[#848d9e] uppercase tracking-[0.06em] font-bold text-[11px] mr-2">
+                          Incoming Boss
+                        </span>
+                        <span className="text-white font-bold">{prefs.managerName || 'Alex Vance'}</span>
+                        <span className="text-[#848d9e] ml-1.5">
+                          ({prefs.managerNationality} • {prefs.preferredFormation})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onOpenPreferences}
+                        className="text-[11px] text-[#5ce09e] hover:underline cursor-pointer shrink-0 font-semibold"
+                      >
+                        Edit
+                      </button>
+                    </div>
                   </div>
 
                   {/* Seed & Launch */}
@@ -549,59 +580,23 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onEnterCareer }) => {
                   to connect Google Drive.
                 </div>
               ) : !cloudStatus?.connected ? (
-                <div className="p-3.5 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#b4bcc9]">
-                      {cloudStatus?.configured
-                        ? 'Sign in with Google to load or sync cloud career saves.'
-                        : 'Add your Google Desktop OAuth Client ID to enable Drive saves.'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowCloudSetup((v) => !v)}
-                      className="text-[11px] text-[#6baee8] hover:underline cursor-pointer shrink-0"
-                    >
-                      {showCloudSetup ? 'Hide Setup' : 'OAuth Setup'}
-                    </button>
-                  </div>
-                  {cloudStatus?.configured && (
-                    <button
-                      type="button"
-                      disabled={cloudLoading}
-                      onClick={handleConnectDrive}
-                      className="ofm-btn w-full py-1.5 text-xs text-[#6baee8]"
-                    >
-                      <Cloud className="w-3.5 h-3.5" />
-                      {cloudLoading ? 'Waiting for Google Sign-In...' : 'Connect Google Drive'}
-                    </button>
-                  )}
-                  {showCloudSetup && (
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={cloudClientId}
-                        onChange={(e) => setCloudClientId(e.target.value)}
-                        placeholder="Desktop OAuth Client ID (.apps.googleusercontent.com)"
-                        className="ofm-input flex-1 font-mono-num text-xs py-1"
-                      />
-                      <input
-                        type="password"
-                        value={cloudClientSecret}
-                        onChange={(e) => setCloudClientSecret(e.target.value)}
-                        placeholder="Secret (opt)"
-                        className="ofm-input w-28 font-mono-num text-xs py-1"
-                      />
-                      <button type="button" onClick={handleSaveCloudConfig} className="ofm-btn py-1 px-2.5 text-xs">
-                        Save
-                      </button>
-                    </div>
-                  )}
+                <div className="p-3">
+                  <GoogleDriveConnectCard
+                    status={cloudStatus}
+                    onStatusChange={(next) => {
+                      onCloudStatusChange(next);
+                      if (next.connected) refreshCloudSaves();
+                    }}
+                    compact
+                  />
                 </div>
               ) : (
                 <div className="flex flex-col h-full">
                   <div className="px-3.5 py-1.5 bg-[#11141b] border-b border-[#232833] flex items-center justify-between text-[11px]">
                     <span className="text-[#5ce09e] truncate">
-                      Drive: {cloudStatus.email || 'Connected'}
+                      {cloudStatus.mode === 'oauth'
+                        ? `Drive: ${cloudStatus.email || 'Connected'}`
+                        : `Drive Folder: ${cloudStatus.folderPath}`}
                     </span>
                     <div className="flex items-center gap-2 shrink-0">
                       <button

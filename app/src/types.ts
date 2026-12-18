@@ -80,12 +80,24 @@ export interface SaveSlot {
   updated_at: string;
 }
 
+export interface UserPrefs {
+  setupCompleted: boolean;
+  managerName: string;
+  managerNationality: string;
+  preferredFormation: string;
+  defaultSaveStorage: 'local' | 'gdrive';
+}
+
 export interface CloudStatus {
   configured: boolean;
   connected: boolean;
+  mode: 'oauth' | 'folder' | null;
   email: string | null;
   displayName: string | null;
+  folderPath: string | null;
+  detectedFolder: string | null;
   clientIdHint: string;
+  authInProgress?: boolean;
 }
 
 export interface CloudSaveSlot {
@@ -101,10 +113,16 @@ export interface CloudSaveSlot {
 }
 
 export interface OfmCloudApi {
+  getPrefs: () => Promise<UserPrefs>;
+  savePrefs: (prefs: Partial<UserPrefs>) => Promise<UserPrefs>;
   getStatus: () => Promise<CloudStatus>;
   saveConfig: (cfg: { clientId: string; clientSecret?: string }) => Promise<CloudStatus>;
   connect: () => Promise<CloudStatus>;
+  cancelConnect: () => Promise<boolean>;
   disconnect: () => Promise<CloudStatus>;
+  chooseFolder: () => Promise<{ cancelled: boolean; status: CloudStatus }>;
+  useDetectedFolder: (folderPath: string) => Promise<CloudStatus>;
+  openCloudConsole: () => Promise<void>;
   uploadSave: (payload: {
     slotName: string;
     meta: {

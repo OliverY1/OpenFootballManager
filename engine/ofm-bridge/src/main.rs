@@ -158,8 +158,28 @@ impl BridgeState {
                     .get("seed")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(20260808);
-                let world = create_world_from_pack(&pack_dir, club_id, seed)
+                let mut world = create_world_from_pack(&pack_dir, club_id, seed)
                     .map_err(|e| e.to_string())?;
+                if let Some(mname) = params.get("manager_name").and_then(|v| v.as_str()) {
+                    let trimmed = mname.trim();
+                    if trimmed.len() >= 2 && trimmed.len() <= 48 {
+                        world.manager_profile.name = trimmed.to_string();
+                    }
+                }
+                if let Some(mnat) = params.get("manager_nationality").and_then(|v| v.as_str()) {
+                    let trimmed = mnat.trim();
+                    if !trimmed.is_empty() && trimmed.len() <= 48 {
+                        world.manager_profile.nationality = trimmed.to_string();
+                    }
+                }
+                if let Some(form) = params.get("preferred_formation").and_then(|v| v.as_str()) {
+                    if Formation::available_names().contains(&form) {
+                        let mut tac = TeamTactics::from_formation(form);
+                        let squad = world.club_squad(club_id);
+                        tac.auto_pick_lineup(&squad);
+                        world.club_tactics.insert(club_id.to_string(), tac);
+                    }
+                }
                 self.world = Some(world);
                 self.active_match = None;
                 self.get_dashboard()
@@ -1377,6 +1397,8 @@ impl BridgeState {
             "current_date": world.current_date,
             "current_matchday": world.current_matchday,
             "seed": world.seed,
+            "manager_name": world.manager_profile.name,
+            "manager_nationality": world.manager_profile.nationality,
             "season_complete": world.season_complete,
             "season_history": world.season_history,
             "cup_winner_name": world.cup_winner_name(),

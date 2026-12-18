@@ -17,6 +17,7 @@ import {
   Save,
   HardDrive,
   Cloud,
+  Settings,
   Play,
   LogOut,
 } from 'lucide-react';
@@ -32,8 +33,12 @@ import type {
   SeasonHistoryEntry,
   SquadPlayerRow,
   TeamTactics,
+  UserPrefs,
 } from './types';
 import { ClubCrest } from './components/ClubCrest';
+import { GoogleDriveConnectCard } from './components/GoogleDriveConnectCard';
+import { PreferencesDialog } from './components/PreferencesDialog';
+import { FirstTimeSetupView } from './views/FirstTimeSetupView';
 import { StartScreen } from './views/StartScreen';
 import { DashboardView } from './views/DashboardView';
 import { SquadView } from './views/SquadView';
@@ -68,7 +73,35 @@ type Tab =
   | 'club_info'
   | 'match';
 
+const DEFAULT_PREFS: UserPrefs = {
+  setupCompleted: false,
+  managerName: '',
+  managerNationality: 'Valoria',
+  preferredFormation: '4-3-3',
+  defaultSaveStorage: 'local',
+};
+
+function readLocalFallbackPrefs(): UserPrefs {
+  try {
+    const raw = window.localStorage.getItem('ofm_user_prefs');
+    if (!raw) return DEFAULT_PREFS;
+    const parsed = JSON.parse(raw);
+    return {
+      setupCompleted: Boolean(parsed.setupCompleted),
+      managerName: typeof parsed.managerName === 'string' ? parsed.managerName : '',
+      managerNationality: typeof parsed.managerNationality === 'string' ? parsed.managerNationality : 'Valoria',
+      preferredFormation: typeof parsed.preferredFormation === 'string' ? parsed.preferredFormation : '4-3-3',
+      defaultSaveStorage: parsed.defaultSaveStorage === 'gdrive' ? 'gdrive' : 'local',
+    };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
 export default function App() {
+  const [prefs, setPrefs] = useState<UserPrefs>(DEFAULT_PREFS);
+  const [prefsLoaded, setPrefsLoaded] = useState<boolean>(false);
+  const [showPrefsModal, setShowPrefsModal] = useState<boolean>(false);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [activePackId, setActivePackId] = useState<string>('default_world');
   const [engineVersion, setEngineVersion] = useState<string>('1.0.0');
@@ -95,18 +128,67 @@ export default function App() {
   const [confirmLeaveMatch, setConfirmLeaveMatch] = useState<boolean>(false);
   const [showSaveModal, setShowSaveModal] = useState<boolean>(false);
   const [saveTarget, setSaveTarget] = useState<'local' | 'gdrive'>('local');
+  const [rememberTarget, setRememberTarget] = useState<boolean>(false);
   const [saveSlotName, setSaveSlotName] = useState<string>('');
   const [savingCareer, setSavingCareer] = useState<boolean>(false);
   const [saveModalError, setSaveModalError] = useState<string>('');
   const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
-  const [showCloudSetup, setShowCloudSetup] = useState<boolean>(false);
-  const [cloudClientId, setCloudClientId] = useState<string>('');
-  const [cloudClientSecret, setCloudClientSecret] = useState<string>('');
-  const [cloudBusy, setCloudBusy] = useState<boolean>(false);
 
   const shortcutsDialogRef = useRef<HTMLDialogElement | null>(null);
   const leaveDialogRef = useRef<HTMLDialogElement | null>(null);
   const saveDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  const persistPrefs = async (next: UserPrefs) => {
+    let saved = next;
+    if (window.ofmCloud) {
+      saved = await window.ofmCloud.savePrefs(next);
+    }
+    try {
+      window.localStorage.setItem('ofm_user_prefs', JSON.stringify(saved));
+    } catch {
+      // ignore storage quota errors
+    }
+    setPrefs(saved);
+    if (dashboard && saved.managerName.trim().length >= 2) {
+      try {
+        await rpc('update_manager_name', { name: saved.managerName.trim() });
+      } catch {
+        // non-fatal if career not loaded
+      }
+    }
+    showToast(
+      `Preferences saved (${saved.managerName} • ${
+        saved.defaultSaveStorage === 'gdrive' ? 'Google Drive' : 'Local Storage'
+      })`
+    );
+  };
+
+  useEffect(() => {
+    const init = async () => {
+      try {
+        if (window.ofmCloud) {
+          const [loadedPrefs, st] = await Promise.all([
+            window.ofmCloud.getPrefs(),
+            window.ofmCloud.getStatus(),
+          ]);
+          setPrefs(loadedPrefs);
+          setSaveTarget(loadedPrefs.defaultSaveStorage);
+          setCloudStatus(st);
+        } else {
+          const fallback = readLocalFallbackPrefs();
+          setPrefs(fallback);
+          setSaveTarget(fallback.defaultSaveStorage);
+        }
+      } catch {
+        const fallback = readLocalFallbackPrefs();
+        setPrefs(fallback);
+        setSaveTarget(fallback.defaultSaveStorage);
+      } finally {
+        setPrefsLoaded(true);
+      }
+    };
+    init();
+  }, []);
 
   const resetCareerCaches = () => {
     setSquad([]);
@@ -276,6 +358,8 @@ export default function App() {
       return;
     }
     setSaveSlotName(`${dashboard.user_club.short_name.toLowerCase()}_career`);
+    setSaveTarget(prefs.defaultSaveStorage);
+    setRememberTarget(false);
     setSaveModalError('');
     setShowSaveModal(true);
     refreshCloudStatus();
@@ -288,6 +372,16 @@ export default function App() {
     setSaveModalError('');
     try {
       await rpc('save_career', { slot_name: slot });
+      if (rememberTarget && saveTarget !== prefs.defaultSaveStorage) {
+        const updated = { ...prefs, defaultSaveStorage: saveTarget };
+        if (window.ofmCloud) await window.ofmCloud.savePrefs(updated);
+        try {
+          window.localStorage.setItem('ofm_user_prefs', JSON.stringify(updated));
+        } catch {
+          // ignore
+        }
+        setPrefs(updated);
+      }
       if (saveTarget === 'gdrive') {
         if (!window.ofmCloud) {
           throw new Error('Google Drive sync is available in the Electron desktop app.');
@@ -311,52 +405,6 @@ export default function App() {
       setSaveModalError(e?.message || 'Save failed');
     } finally {
       setSavingCareer(false);
-    }
-  };
-
-  const handleCloudConfigSave = async () => {
-    if (!window.ofmCloud || cloudBusy) return;
-    setCloudBusy(true);
-    setSaveModalError('');
-    try {
-      const st = await window.ofmCloud.saveConfig({
-        clientId: cloudClientId,
-        clientSecret: cloudClientSecret,
-      });
-      setCloudStatus(st);
-      setShowCloudSetup(false);
-      showToast('Google Drive OAuth client saved locally.');
-    } catch (e: any) {
-      setSaveModalError(e?.message || 'Invalid OAuth configuration');
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const handleCloudConnect = async () => {
-    if (!window.ofmCloud || cloudBusy) return;
-    setCloudBusy(true);
-    setSaveModalError('');
-    try {
-      const st = await window.ofmCloud.connect();
-      setCloudStatus(st);
-      showToast(`Connected to Google Drive${st.email ? ` (${st.email})` : ''}`);
-    } catch (e: any) {
-      setSaveModalError(e?.message || 'Google Drive sign-in failed');
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const handleCloudDisconnect = async () => {
-    if (!window.ofmCloud || cloudBusy) return;
-    setCloudBusy(true);
-    try {
-      const st = await window.ofmCloud.disconnect();
-      setCloudStatus(st);
-      showToast('Disconnected from Google Drive.');
-    } finally {
-      setCloudBusy(false);
     }
   };
 
@@ -385,7 +433,7 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       const inInput =
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
-      if (confirmLeaveMatch || showSaveModal) return;
+      if (confirmLeaveMatch || showSaveModal || showPrefsModal) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         openSaveDialog();
@@ -404,19 +452,55 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [dashboard, tab, showShortcuts, confirmLeaveMatch, showSaveModal]);
+  }, [dashboard, tab, showShortcuts, confirmLeaveMatch, showSaveModal, showPrefsModal]);
+
+  if (!prefsLoaded) {
+    return (
+      <div className="h-full w-full flex items-center justify-center bg-[#0e1014] text-[#848d9e] text-sm">
+        Initializing Open Football Manager...
+      </div>
+    );
+  }
+
+  if (!prefs.setupCompleted) {
+    return (
+      <FirstTimeSetupView
+        initialPrefs={prefs}
+        cloudStatus={cloudStatus}
+        onCloudStatusChange={setCloudStatus}
+        onComplete={persistPrefs}
+      />
+    );
+  }
 
   if (!dashboard) {
     return (
-      <StartScreen
-        onEnterCareer={(d, packId) => {
-          resetCareerCaches();
-          if (packId) setActivePackId(packId);
-          else if (Object.keys(clubsMap).length === 0) loadClubsVisuals(activePackId);
-          setDashboard(d);
-          setTab('dashboard');
-        }}
-      />
+      <>
+        <StartScreen
+          prefs={prefs}
+          cloudStatus={cloudStatus}
+          onCloudStatusChange={setCloudStatus}
+          onOpenPreferences={() => {
+            refreshCloudStatus();
+            setShowPrefsModal(true);
+          }}
+          onEnterCareer={(d, packId) => {
+            resetCareerCaches();
+            if (packId) setActivePackId(packId);
+            else if (Object.keys(clubsMap).length === 0) loadClubsVisuals(activePackId);
+            setDashboard(d);
+            setTab('dashboard');
+          }}
+        />
+        <PreferencesDialog
+          open={showPrefsModal}
+          prefs={prefs}
+          cloudStatus={cloudStatus}
+          onCloudStatusChange={setCloudStatus}
+          onSavePrefs={persistPrefs}
+          onClose={() => setShowPrefsModal(false)}
+        />
+      </>
     );
   }
 
@@ -506,6 +590,17 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 px-3.5 border-l border-[#292e3a]">
+            <button
+              type="button"
+              onClick={() => {
+                refreshCloudStatus();
+                setShowPrefsModal(true);
+              }}
+              title="Manager Profile & Save Storage Settings"
+              className="ofm-btn py-1.5 px-2.5"
+            >
+              <Settings className="w-4 h-4 text-[#b4bcc9]" />
+            </button>
             <button
               type="button"
               onClick={() => setShowShortcuts((v) => !v)}
@@ -835,90 +930,18 @@ export default function App() {
           </div>
 
           {saveTarget === 'gdrive' && (
-            <div className="p-3 bg-[#101319] border border-[#262b36] rounded-[4px] space-y-2.5 text-xs">
-              {!window.ofmCloud ? (
-                <div className="text-[#e0b248]">
-                  Run the Electron desktop app (<span className="font-mono-num">./scripts/run_game.sh</span>) to enable
-                  Google Drive cloud sync.
-                </div>
-              ) : cloudStatus?.connected ? (
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[#5ce09e] font-bold">Google Drive Connected</div>
-                    <div className="text-[11px] text-[#9aa3b2] truncate">
-                      {cloudStatus.email || 'Signed in with Google'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={cloudBusy}
-                    onClick={handleCloudDisconnect}
-                    className="ofm-btn py-1 px-2 text-[11px]"
-                  >
-                    Disconnect
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#c5ccd8]">
-                      {cloudStatus?.configured
-                        ? 'Sign in with Google to sync saves to your Drive.'
-                        : 'Configure a Google Desktop OAuth Client ID to connect.'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowCloudSetup((v) => !v)}
-                      className="text-[11px] text-[#6baee8] hover:underline cursor-pointer shrink-0"
-                    >
-                      {showCloudSetup ? 'Hide Setup' : 'OAuth Setup'}
-                    </button>
-                  </div>
-                  {cloudStatus?.configured && (
-                    <button
-                      type="button"
-                      disabled={cloudBusy}
-                      onClick={handleCloudConnect}
-                      className="ofm-btn w-full py-1.5 text-xs text-[#6baee8]"
-                    >
-                      <Cloud className="w-3.5 h-3.5" />
-                      {cloudBusy ? 'Waiting for Google Sign-In...' : 'Connect Google Drive'}
-                    </button>
-                  )}
-                </div>
-              )}
+            <GoogleDriveConnectCard status={cloudStatus} onStatusChange={setCloudStatus} compact />
+          )}
 
-              {showCloudSetup && window.ofmCloud && (
-                <div className="pt-2 border-t border-[#232833] space-y-2">
-                  <p className="text-[11px] text-[#848d9e] leading-relaxed">
-                    Create a free <strong>Desktop App</strong> OAuth Client ID in Google Cloud Console (enable Google
-                    Drive API) or set <span className="font-mono-num">OFM_GDRIVE_CLIENT_ID</span>.
-                  </p>
-                  <input
-                    type="text"
-                    value={cloudClientId}
-                    onChange={(e) => setCloudClientId(e.target.value)}
-                    placeholder="xxxxxx.apps.googleusercontent.com"
-                    className="ofm-input w-full font-mono-num text-xs"
-                  />
-                  <input
-                    type="password"
-                    value={cloudClientSecret}
-                    onChange={(e) => setCloudClientSecret(e.target.value)}
-                    placeholder="Client Secret (optional for Desktop OAuth)"
-                    className="ofm-input w-full font-mono-num text-xs"
-                  />
-                  <button
-                    type="button"
-                    disabled={cloudBusy}
-                    onClick={handleCloudConfigSave}
-                    className="ofm-btn py-1 px-3 text-xs"
-                  >
-                    Save OAuth Client
-                  </button>
-                </div>
-              )}
-            </div>
+          {saveTarget !== prefs.defaultSaveStorage && (
+            <label className="inline-flex items-center gap-2 text-xs text-[#b4bcc9] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={rememberTarget}
+                onChange={(e) => setRememberTarget(e.target.checked)}
+              />
+              Set {saveTarget === 'gdrive' ? 'Google Drive' : 'Local Disk'} as my new default save location
+            </label>
           )}
 
           {saveModalError && (
@@ -953,6 +976,16 @@ export default function App() {
           </div>
         </div>
       </dialog>
+
+      <PreferencesDialog
+        open={showPrefsModal}
+        prefs={prefs}
+        cloudStatus={cloudStatus}
+        inCareer
+        onCloudStatusChange={setCloudStatus}
+        onSavePrefs={persistPrefs}
+        onClose={() => setShowPrefsModal(false)}
+      />
 
       {/* Native accessible Confirmation Modal before abandoning a live match */}
       <dialog

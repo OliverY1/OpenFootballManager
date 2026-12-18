@@ -83,9 +83,9 @@ The Electron desktop app automatically spawns and supervises the compiled Rust `
 
 ### Optional: Enable Google Drive Cloud Saves
 
-1. In [Google Cloud Console](https://console.cloud.google.com/), create a project, enable the **Google Drive API**, and create an **OAuth Client ID** of type **Desktop App**.
-2. Either set `OFM_GDRIVE_CLIENT_ID=<your-id>.apps.googleusercontent.com` (and optional `OFM_GDRIVE_CLIENT_SECRET`) in your environment, **or** click **OAuth Setup** inside the **Save Career** dialog or **Start Screen → Google Drive** tab.
-3. Click **Connect Google Drive** to sign in via your system browser (OAuth 2.0 PKCE, `drive.file` scope only). Tokens are stored locally in `saves/.gdrive_auth.json` (`0600`, gitignored).
+On first launch (or anytime via **Settings**), select **Google Drive** and choose either:
+- **Synced Google Drive Folder** *(zero setup)*: Click **Use Detected Drive** or **Choose Folder...** to point at your Google Drive for Desktop / GNOME Online Accounts folder.
+- **Sign in with Google (Browser OAuth 2.0 PKCE)**: Set `OFM_GDRIVE_CLIENT_ID=<your-id>.apps.googleusercontent.com` (from a free **Desktop App** OAuth Client in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) with **Google Drive API** enabled), or click **Sign in with Google** in-app to paste it once and open Google Sign-In directly in your browser (`drive.file` scope only; tokens stored locally in `saves/.gdrive_auth.json` with `0600` permissions, gitignored).
 
 ### 3. Run Tests, E2E & Calibration Validation
 

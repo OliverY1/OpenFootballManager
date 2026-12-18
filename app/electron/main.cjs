@@ -169,10 +169,36 @@ if (!gotSingleLock) {
 
   app.whenReady().then(() => {
     const savesDir = path.join(REPO_ROOT, 'saves');
+    const focusMainWindow = () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    };
+    ipcMain.handle('ofm-prefs:get', () => gdrive.getPrefs(savesDir));
+    ipcMain.handle('ofm-prefs:save', (_ev, prefs) => gdrive.savePrefs(savesDir, prefs || {}));
     ipcMain.handle('ofm-cloud:status', () => gdrive.getStatus(savesDir));
     ipcMain.handle('ofm-cloud:save-config', (_ev, cfg) => gdrive.saveConfig(savesDir, cfg || {}));
-    ipcMain.handle('ofm-cloud:connect', () => gdrive.connect(savesDir, (url) => shell.openExternal(url)));
+    ipcMain.handle('ofm-cloud:connect', () =>
+      gdrive.connect(savesDir, (url) => shell.openExternal(url), focusMainWindow)
+    );
+    ipcMain.handle('ofm-cloud:cancel-connect', () => gdrive.cancelConnect());
     ipcMain.handle('ofm-cloud:disconnect', () => gdrive.disconnect(savesDir));
+    ipcMain.handle('ofm-cloud:choose-folder', async () => {
+      const res = await dialog.showOpenDialog(mainWindow || undefined, {
+        title: 'Select Your Google Drive Synced Folder',
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+        return { cancelled: true, status: gdrive.getStatus(savesDir) };
+      }
+      return { cancelled: false, status: gdrive.setFolderPath(savesDir, res.filePaths[0]) };
+    });
+    ipcMain.handle('ofm-cloud:use-folder', (_ev, folderPath) => gdrive.setFolderPath(savesDir, folderPath));
+    ipcMain.handle('ofm-cloud:open-console', () =>
+      shell.openExternal('https://console.cloud.google.com/apis/credentials')
+    );
     ipcMain.handle('ofm-cloud:upload-save', (_ev, payload) => gdrive.uploadSave(savesDir, payload || {}));
     ipcMain.handle('ofm-cloud:list-saves', () => gdrive.listSaves(savesDir));
     ipcMain.handle('ofm-cloud:download-save', (_ev, payload) => gdrive.downloadSave(savesDir, payload || {}));
