@@ -330,14 +330,14 @@ export const CareerHubView: React.FC<{
                   {
                     kind: 'UpgradeTrainingFacilities',
                     title: 'Upgrade Training Ground',
-                    desc: `Cost $3.50M • Raises Training Facilities (${fac.training_facilities}/20 -> ${Math.min(20, fac.training_facilities + 1)}/20)`,
+                    desc: `Cost ${formatMoney(fac.training_upgrade_cost ?? 3_500_000)} • Raises Training Facilities (${fac.training_facilities}/20 -> ${Math.min(20, fac.training_facilities + 1)}/20)`,
                     Icon: Building2,
                     disabled: !bc.can_make_request || busy || fac.training_facilities >= 20,
                   },
                   {
                     kind: 'UpgradeYouthFacilities',
                     title: 'Expand Youth Academy',
-                    desc: `Cost $3.00M • Raises Youth Facilities (${fac.youth_facilities}/20 -> ${Math.min(20, fac.youth_facilities + 1)}/20)`,
+                    desc: `Cost ${formatMoney(fac.youth_upgrade_cost ?? 3_000_000)} • Raises Youth Facilities (${fac.youth_facilities}/20 -> ${Math.min(20, fac.youth_facilities + 1)}/20)`,
                     Icon: Award,
                     disabled: !bc.can_make_request || busy || fac.youth_facilities >= 20,
                   },
@@ -931,7 +931,7 @@ export const MediaDeskView: React.FC<{
       </section>
 
       {/* Right 7 cols: Grounded Pre-Match Press Conference */}
-      <section className="col-span-12 lg:col-span-7 ofm-panel p-4 flex flex-col gap-3 min-h-0 overflow-y-auto">
+      <section className="col-span-12 lg:col-span-7 ofm-panel p-4 flex flex-col gap-3 min-h-0 overflow-hidden">
         <div className="flex items-center justify-between pb-2.5 border-b border-[#262b36] shrink-0">
           <div>
             <div className="text-[11px] uppercase tracking-[0.07em] text-[#848d9e] font-semibold flex items-center gap-1.5">
@@ -949,16 +949,25 @@ export const MediaDeskView: React.FC<{
         </div>
 
         {outcome && (
-          <div className="p-3.5 rounded-[3px] bg-[#121c17] border border-[#244939]">
+          <div className="p-3.5 rounded-[3px] bg-[#121c17] border border-[#244939] shrink-0">
             <div className="text-[11px] uppercase tracking-[0.06em] text-[#5ce09e] font-semibold">
               Published Headline
             </div>
             <div className="text-base font-bold text-white mt-0.5">{outcome.headline}</div>
             <p className="text-xs text-[#c7d3cc] mt-1">{outcome.summary}</p>
             <div className="flex gap-4 mt-2 text-xs font-mono-num text-[#9aa3b2]">
-              <span>Squad Morale: +{(outcome.morale_delta * 100).toFixed(1)}%</span>
-              <span>Media Standing: +{(outcome.media_delta * 100).toFixed(1)}%</span>
-              <span>Reputation: +{outcome.reputation_delta}</span>
+              <span>
+                Squad Morale: {outcome.morale_delta >= 0 ? '+' : ''}
+                {(outcome.morale_delta * 100).toFixed(1)}%
+              </span>
+              <span>
+                Media Standing: {outcome.media_delta >= 0 ? '+' : ''}
+                {(outcome.media_delta * 100).toFixed(1)}%
+              </span>
+              <span>
+                Reputation: {outcome.reputation_delta >= 0 ? '+' : ''}
+                {outcome.reputation_delta}
+              </span>
             </div>
           </div>
         )}
@@ -973,7 +982,7 @@ export const MediaDeskView: React.FC<{
           </div>
         ) : (
           <>
-            <div className="flex flex-col gap-3.5">
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col gap-3.5">
               {pc.questions.map((q, qIdx) => (
                 <div key={q.id} className="bg-[#12151c] border border-[#262b36] rounded-[4px] p-3.5">
                   <div className="flex items-center justify-between text-xs mb-1.5">
@@ -1012,7 +1021,7 @@ export const MediaDeskView: React.FC<{
               ))}
             </div>
 
-            <div className="flex justify-end pt-1">
+            <div className="flex justify-end pt-2.5 border-t border-[#262b36] shrink-0">
               <button
                 type="button"
                 disabled={submitting}

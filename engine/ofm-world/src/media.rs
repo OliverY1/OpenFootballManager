@@ -168,36 +168,56 @@ pub fn build_assistant_briefing(
         format!("{} are expected to line up in a balanced shape.", opp_name)
     };
 
-    // Identify real danger man from opponent squad
+    // Identify real outfield danger man from opponent squad (exclude GKs unless no outfielders available)
     let danger = opponent_squad
         .iter()
-        .filter(|p| p.is_available())
+        .filter(|p| p.is_available() && p.position != ofm_core::Position::GK)
         .max_by(|a, b| {
             let score = |p: &Player| {
+                let atk_bias = match p.position.category() {
+                    ofm_core::PositionCategory::Forward => 6.0,
+                    ofm_core::PositionCategory::Midfielder => 3.5,
+                    _ => 0.0,
+                };
                 p.current_ability() as f32
-                    + p.season_stats.goals as f32 * 4.5
-                    + p.season_stats.assists as f32 * 3.0
+                    + atk_bias
+                    + p.season_stats.goals as f32 * 5.0
+                    + p.season_stats.assists as f32 * 3.5
             };
             score(a).total_cmp(&score(b))
-        });
+        })
+        .or_else(|| opponent_squad.iter().filter(|p| p.is_available()).max_by_key(|p| p.current_ability()));
 
     let danger_man = if let Some(dp) = danger {
-        advice.push(format!(
-            "Key threat: {} ({}, CA {}, {}G/{}A this season). Consider tight marking or showing onto weaker foot in Opposition Instructions.",
-            dp.name,
-            dp.position.short_label(),
-            dp.current_ability(),
-            dp.season_stats.goals,
-            dp.season_stats.assists
-        ));
-        format!(
-            "{} ({}) — {} goals, {} assists, {:.2} avg rating",
-            dp.name,
-            dp.position.short_label(),
-            dp.season_stats.goals,
-            dp.season_stats.assists,
-            dp.season_stats.average_rating()
-        )
+        if dp.season_stats.appearances == 0 {
+            advice.push(format!(
+                "Key threat: {} ({}) leads their frontline quality — consider tight marking or showing onto weaker foot in Opposition Instructions.",
+                dp.name,
+                dp.position.short_label(),
+            ));
+            format!(
+                "{} ({}) — key attacking outlet ahead of season opener",
+                dp.name,
+                dp.position.short_label(),
+            )
+        } else {
+            advice.push(format!(
+                "Key threat: {} ({}, {}G/{}A in {} apps). Consider tight marking or showing onto weaker foot in Opposition Instructions.",
+                dp.name,
+                dp.position.short_label(),
+                dp.season_stats.goals,
+                dp.season_stats.assists,
+                dp.season_stats.appearances
+            ));
+            format!(
+                "{} ({}) — {} goals, {} assists, {:.2} avg rating",
+                dp.name,
+                dp.position.short_label(),
+                dp.season_stats.goals,
+                dp.season_stats.assists,
+                dp.season_stats.average_rating()
+            )
+        }
     } else {
         "Balanced collective threat".to_string()
     };
@@ -206,11 +226,20 @@ pub fn build_assistant_briefing(
         table.iter().find(|r| r.club_id == user_club.id),
         opponent_club.and_then(|oc| table.iter().find(|r| r.club_id == oc.id)),
     ) {
-        if o_row.position + 5 < u_row.position {
+        if u_row.played >= 3 && o_row.played >= 3 && o_row.position + 5 < u_row.position {
             advice.push(format!(
                 "{} sit #{} ({} pts) vs our #{} — staying compact early and capitalizing on transitions can spring an upset.",
                 opp_name, o_row.position, o_row.points, u_row.position
             ));
+        } else if u_row.played < 3 {
+            if let Some(oc) = opponent_club {
+                if oc.reputation > user_club.reputation + 700 {
+                    advice.push(format!(
+                        "{} enter with higher top-flight pedigree — stay compact defensively in the opening 20 minutes and strike on transitions.",
+                        opp_name
+                    ));
+                }
+            }
         }
     }
 
@@ -219,7 +248,15 @@ pub fn build_assistant_briefing(
     for slot in &user_tactics.slots {
         if let Some(ref pid) = slot.player_id {
             if let Some(p) = user_squad.iter().find(|sp| &sp.id == pid) {
-                if !p.is_available() {
+                if p.suspended_matches > 0 {
+                    fitness_warnings.push(format!(
+                        "{} ({}) is SUSPENDED ({} match{}) and must be replaced in the XI.",
+                        p.name,
+                        slot.label,
+                        p.suspended_matches,
+                        if p.suspended_matches == 1 { "" } else { "es" }
+                    ));
+                } else if p.injury_days_remaining > 0 {
                     fitness_warnings.push(format!(
                         "{} ({}) is INJURED ({}d remaining) and must be replaced in the XI.",
                         p.name,
@@ -263,6 +300,7 @@ pub fn build_press_conference(
     board_score: u8,
 ) -> PressConferencePack {
     let u_row = table.iter().find(|r| r.club_id == user_club.id);
+    let played = u_row.map(|r| r.played).unwrap_or(0);
     let pos = u_row.map(|r| r.position).unwrap_or(8);
     let pts = u_row.map(|r| r.points).unwrap_or(0);
     let opp_name = opponent_club
@@ -279,13 +317,18 @@ pub fn build_press_conference(
         format!("End-of-Season Media Review — {} (#{} place, {} pts)", user_club.name, pos, pts)
     };
 
-    // Question 1: Upcoming opponent & expectations
+    // Question 1: Upcoming opponent & expectations (pre-season neutral when played == 0)
     let q1 = PressQuestion {
         id: "q_matchup".to_string(),
         journalist: "Elena Morales".to_string(),
         outlet: "Valoria Football Gazette".to_string(),
         topic: "Matchday Expectations".to_string(),
-        question: if next_fixture.is_some() {
+        question: if next_fixture.is_some() && played == 0 {
+            format!(
+                "Ahead of {}'s opening match of the campaign against {}, how confident are you that the squad is ready to set the tone?",
+                user_club.name, opp_name
+            )
+        } else if next_fixture.is_some() {
             format!(
                 "With {} sitting {} on {} points ahead of facing {}, how confident are you of taking control of this match?",
                 user_club.name, crate::career::ordinal(pos), pts, opp_name
@@ -324,16 +367,18 @@ pub fn build_press_conference(
         ],
     };
 
-    // Question 2: Top performer OR injury list (100% real squad data)
+    // Question 2: Top outfield performer OR injury/suspension list (100% real squad data)
     let top_player = user_squad
         .iter()
+        .filter(|p| p.position != ofm_core::Position::GK)
         .max_by(|a, b| {
             a.season_stats
                 .goals
                 .cmp(&b.season_stats.goals)
                 .then_with(|| a.season_stats.assists.cmp(&b.season_stats.assists))
                 .then_with(|| a.current_ability().cmp(&b.current_ability()))
-        });
+        })
+        .or_else(|| user_squad.iter().max_by_key(|p| p.current_ability()));
     let injured_count = user_squad.iter().filter(|p| !p.is_available()).count();
 
     let q2 = if injured_count >= 2 {
@@ -368,15 +413,29 @@ pub fn build_press_conference(
             ],
         }
     } else if let Some(star) = top_player {
+        let has_contrib = star.season_stats.goals > 0 || star.season_stats.assists > 0;
         PressQuestion {
             id: "q_star_player".to_string(),
             journalist: "Marcus Thorne".to_string(),
             outlet: "Pitchside Wire".to_string(),
             topic: "Key Player Spotlight".to_string(),
-            question: format!(
-                "{} has contributed {} goals and {} assists so far this season. How vital is their influence on your tactical setup?",
-                star.name, star.season_stats.goals, star.season_stats.assists
-            ),
+            question: if has_contrib {
+                format!(
+                    "{} has contributed {} goal{} and {} assist{} so far this season. How vital is their influence on your tactical setup?",
+                    star.name,
+                    star.season_stats.goals,
+                    if star.season_stats.goals == 1 { "" } else { "s" },
+                    star.season_stats.assists,
+                    if star.season_stats.assists == 1 { "" } else { "s" }
+                )
+            } else {
+                format!(
+                    "As one of the squad's standout {} players, how central is {} ({}) to your tactical blueprint this season?",
+                    star.position.short_label(),
+                    star.name,
+                    star.position.short_label()
+                )
+            },
             options: vec![
                 PressOption {
                     tone: PressTone::Assertive,

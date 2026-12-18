@@ -19,6 +19,16 @@ impl BoardExpectation {
             Self::AvoidRelegation => "Avoid Relegation",
         }
     }
+
+    /// Tier-aware expectation label so lower-tier leagues display "Win Promotion"
+    /// rather than "Qualify for Continental Competition".
+    pub fn label_for_tier(self, tier: u8) -> &'static str {
+        if tier > 1 && self == Self::QualifyContinental {
+            "Win Promotion"
+        } else {
+            self.label()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +78,8 @@ pub struct AiManagerProfile {
     pub adaptability: f32,           // 0.0..=1.0
     pub tactical_knowledge: u8,      // 1..=20
     pub man_management: u8,          // 1..=20
+    #[serde(default)]
+    pub appointed_matchday: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

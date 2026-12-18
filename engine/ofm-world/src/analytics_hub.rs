@@ -39,6 +39,8 @@ pub struct CompletedMatchSummary {
     pub home_possession_pct: f32,
     pub away_possession_pct: f32,
     pub is_user_home: bool,
+    #[serde(default)]
+    pub is_knockout: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -201,6 +203,7 @@ pub fn build_data_hub_report(
             home_possession_pct: r.stats.home.possession_pct,
             away_possession_pct: r.stats.away.possession_pct,
             is_user_home: r.home_club_id == user_club_id,
+            is_knockout: r.is_knockout,
         })
         .collect();
 

@@ -108,6 +108,12 @@ pub fn compute_club_dynamics(
 
         let status_note = if p.injury_days_remaining > 0 {
             format!("Injured ({}d remaining)", p.injury_days_remaining)
+        } else if p.suspended_matches > 0 {
+            format!(
+                "Suspended ({} match{})",
+                p.suspended_matches,
+                if p.suspended_matches == 1 { "" } else { "es" }
+            )
         } else if matches_played >= 4 && ca >= avg_ca + 2.0 && min_share < 0.28 {
             unhappy_count += 1;
             "Concerned about lack of first-team minutes".to_string()

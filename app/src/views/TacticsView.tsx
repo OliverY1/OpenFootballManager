@@ -56,6 +56,22 @@ const SEG_SHORT: Record<string, string> = {
   MidBlock: 'Mid',
   HighPress: 'High',
   Gegenpress: 'Gegen',
+  Narrow: 'Nar',
+  Wide: 'Wide',
+  Short: 'Short',
+  Direct: 'Dir',
+  Slow: 'Slow',
+};
+
+const FORMATION_SLOT_LABELS: Record<string, string[]> = {
+  '4-3-3': ['GK', 'LB', 'LCB', 'RCB', 'RB', 'DM', 'LCM', 'RCM', 'LW', 'ST', 'RW'],
+  '4-2-3-1': ['GK', 'LB', 'LCB', 'RCB', 'RB', 'LDM', 'RDM', 'LW', 'CAM', 'RW', 'ST'],
+  '4-4-2': ['GK', 'LB', 'LCB', 'RCB', 'RB', 'LM', 'LCM', 'RCM', 'RM', 'LST', 'RST'],
+  '3-5-2': ['GK', 'LCB', 'CB', 'RCB', 'LWB', 'DM', 'LCM', 'RCM', 'RWB', 'LST', 'RST'],
+  '4-1-4-1': ['GK', 'LB', 'LCB', 'RCB', 'RB', 'DM', 'LM', 'LCM', 'RCM', 'RM', 'ST'],
+  '5-3-2': ['GK', 'LWB', 'LCB', 'CB', 'RCB', 'RWB', 'LCM', 'CM', 'RCM', 'LST', 'RST'],
+  '3-4-3': ['GK', 'LCB', 'CB', 'RCB', 'LM', 'LCM', 'RCM', 'RM', 'LW', 'ST', 'RW'],
+  '4-2-2-2': ['GK', 'LB', 'LCB', 'RCB', 'RB', 'LDM', 'RDM', 'LAM', 'RAM', 'LST', 'RST'],
 };
 
 export const TacticsView: React.FC<TacticsViewProps> = ({
@@ -68,12 +84,15 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
   onToast,
 }) => {
   const [local, setLocal] = useState<TeamTactics>(tactics);
+  const latestRef = React.useRef<TeamTactics>(tactics);
+  const rpcChainRef = React.useRef<Promise<void>>(Promise.resolve());
   const [selectedSlot, setSelectedSlot] = useState<number>(0);
   const [pitchPhase, setPitchPhase] = useState<'in' | 'out'>('in');
   const [dragPlayerId, setDragPlayerId] = useState<string | null>(null);
   const [dragFromSlot, setDragFromSlot] = useState<number | null>(null);
 
   React.useEffect(() => {
+    latestRef.current = tactics;
     setLocal(tactics);
   }, [tactics]);
 
@@ -85,26 +104,40 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
 
   const assignedIds = new Set(local.slots.map((s) => s.player_id).filter(Boolean) as string[]);
 
-  const saveTactics = async (next: TeamTactics, autoPick = false, msg = 'Tactical setup saved') => {
-    const prev = local;
+  const enqueueTacticsSave = (
+    updater: (cur: TeamTactics) => TeamTactics,
+    autoPick = false,
+    msg = 'Tactical setup saved'
+  ) => {
+    const prev = latestRef.current;
+    const next = updater(prev);
+    latestRef.current = next;
     setLocal(next);
-    try {
-      const res = await rpc<{ tactics: TeamTactics }>('set_tactics', {
-        tactics: next,
-        auto_pick: autoPick,
-      });
-      setLocal(res.tactics);
-      onTacticsUpdated(res.tactics);
-      onToast(msg);
-    } catch (e: any) {
-      setLocal(prev);
-      onToast(`Error: ${e?.message || 'Failed to save tactics'}`);
-    }
+    rpcChainRef.current = rpcChainRef.current.then(async () => {
+      try {
+        const res = await rpc<{ tactics: TeamTactics }>('set_tactics', {
+          tactics: next,
+          auto_pick: autoPick,
+        });
+        // Only overwrite local state if no newer optimistic update superseded `next`
+        if (latestRef.current === next || autoPick) {
+          latestRef.current = res.tactics;
+          setLocal(res.tactics);
+        }
+        onTacticsUpdated(latestRef.current);
+        onToast(msg);
+      } catch (e: any) {
+        latestRef.current = prev;
+        setLocal(prev);
+        onToast(`Error: ${e?.message || 'Failed to save tactics'}`);
+      }
+    });
   };
 
   const handleFormationChange = async (name: string) => {
     try {
       const res = await rpc<{ tactics: TeamTactics }>('change_formation', { formation_name: name });
+      latestRef.current = res.tactics;
       setLocal(res.tactics);
       onTacticsUpdated(res.tactics);
       onToast(`In-possession shape switched to ${name}`);
@@ -117,6 +150,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
     try {
       const oopVal = name === 'SAME' ? null : name;
       const res = await rpc<{ tactics: TeamTactics }>('change_oop_formation', { oop_formation_name: oopVal });
+      latestRef.current = res.tactics;
       setLocal(res.tactics);
       onTacticsUpdated(res.tactics);
       if (oopVal) setPitchPhase('out');
@@ -137,16 +171,33 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
   };
 
   const updateOppInstruction = (key: keyof typeof oppIns, val: boolean) => {
-    saveTactics(
-      { ...local, opposition_instructions: { ...oppIns, [key]: val } },
+    enqueueTacticsSave(
+      (cur) => ({
+        ...cur,
+        opposition_instructions: {
+          tight_mark_strikers: false,
+          press_playmakers: false,
+          show_onto_weaker_foot: false,
+          ...cur.opposition_instructions,
+          [key]: val,
+        },
+      }),
       false,
       `Opposition instruction updated`
     );
   };
 
   const updateSetPiece = (key: keyof typeof setPieces, val: string) => {
-    saveTactics(
-      { ...local, set_pieces: { ...setPieces, [key]: val } as TeamTactics['set_pieces'] },
+    enqueueTacticsSave(
+      (cur) => ({
+        ...cur,
+        set_pieces: {
+          attacking_corners: 'Mixed',
+          attacking_free_kicks: 'DirectOrCross',
+          ...cur.set_pieces,
+          [key]: val,
+        } as TeamTactics['set_pieces'],
+      }),
       false,
       `Set-piece routine: ${prettyEnum(val)}`
     );
@@ -158,30 +209,57 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
       onToast(`${candidate.name} is injured (${candidate.injured_days}d) and unavailable for match selection.`);
       return;
     }
-    const nextSlots = local.slots.map((s) => ({ ...s }));
-    const existingTargetPid = nextSlots[slotIdx].player_id;
-    const prevIdx = sourceSlot ?? nextSlots.findIndex((s) => s.player_id === pid);
-    if (prevIdx >= 0 && prevIdx !== slotIdx) {
-      nextSlots[prevIdx].player_id = existingTargetPid;
+    if (candidate && (candidate.suspended_matches ?? 0) > 0) {
+      onToast(`${candidate.name} is suspended (${candidate.suspended_matches}m) and ineligible for match selection.`);
+      return;
     }
-    nextSlots[slotIdx].player_id = pid;
-    saveTactics({ ...local, slots: nextSlots }, false, 'Lineup updated');
+    let msg = 'Lineup updated';
+    if (candidate) {
+      if (slotIdx === 0 && candidate.position !== 'GK') {
+        msg = `Warning: ${candidate.name} (${candidate.position}) is an outfield player assigned to Goalkeeper!`;
+      } else if (slotIdx !== 0 && candidate.position === 'GK') {
+        msg = `Warning: Goalkeeper ${candidate.name} assigned to an outfield slot (${local.slots[slotIdx]?.label})!`;
+      }
+    }
+    enqueueTacticsSave(
+      (cur) => {
+        const nextSlots = cur.slots.map((s) => ({ ...s }));
+        const existingTargetPid = nextSlots[slotIdx].player_id;
+        const prevIdx = sourceSlot ?? nextSlots.findIndex((s) => s.player_id === pid);
+        if (prevIdx >= 0 && prevIdx !== slotIdx) {
+          nextSlots[prevIdx].player_id = existingTargetPid;
+        }
+        nextSlots[slotIdx].player_id = pid;
+        return { ...cur, slots: nextSlots };
+      },
+      false,
+      msg
+    );
   };
 
   const updateSlotRole = (slotIdx: number, roleId: string) => {
-    const nextSlots = local.slots.map((s, i) => (i === slotIdx ? { ...s, role: roleId } : s));
-    saveTactics({ ...local, slots: nextSlots }, false, `Role updated to ${prettyEnum(roleId)}`);
+    enqueueTacticsSave(
+      (cur) => ({
+        ...cur,
+        slots: cur.slots.map((s, i) => (i === slotIdx ? { ...s, role: roleId } : s)),
+      }),
+      false,
+      `Role updated to ${prettyEnum(roleId)}`
+    );
   };
 
   const updateInstruction = <K extends keyof TeamTactics['instructions']>(
     key: K,
     val: TeamTactics['instructions'][K]
   ) => {
-    const next = {
-      ...local,
-      instructions: { ...local.instructions, [key]: val },
-    };
-    saveTactics(next, false, `${prettyEnum(String(key))}: ${prettyEnum(val)}`);
+    enqueueTacticsSave(
+      (cur) => ({
+        ...cur,
+        instructions: { ...cur.instructions, [key]: val },
+      }),
+      false,
+      `${prettyEnum(String(key))}: ${prettyEnum(val)}`
+    );
   };
 
   const curSlot = local.slots[selectedSlot] || local.slots[0];
@@ -204,11 +282,11 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               type="button"
               onClick={() => onChange(opt)}
               title={prettyEnum(opt)}
-              className={`py-2 px-1 text-[11px] font-semibold truncate transition-colors cursor-pointer ${
+              className={`py-2 px-0.5 text-[10.5px] font-semibold truncate transition-colors cursor-pointer ${
                 active ? 'bg-[#2b3242] text-white' : 'bg-[#11141a] text-[#8e97a8] hover:text-white'
               }`}
             >
-              {options.length >= 5 ? SEG_SHORT[opt] || prettyEnum(opt) : prettyEnum(opt)}
+              {SEG_SHORT[opt] || prettyEnum(opt)}
             </button>
           );
         })}
@@ -254,7 +332,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => saveTactics(local, true, 'Best XI auto-selected')}
+              onClick={() => enqueueTacticsSave((cur) => cur, true, 'Best XI auto-selected')}
               className="ofm-btn py-1 px-2 text-[10px] uppercase tracking-wider text-[#5ce09e]"
             >
               Auto XI
@@ -284,6 +362,14 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               const p = slot.player_id ? squadMap[slot.player_id] : null;
               const surname = p ? p.name.split(' ').slice(-1)[0] : 'Empty';
               const isSel = idx === selectedSlot;
+              const outOfPosGk =
+                p && ((idx === 0 && p.position !== 'GK') || (idx !== 0 && p.position === 'GK'));
+              const unavailable = p && (p.injured_days > 0 || (p.suspended_matches ?? 0) > 0);
+              const oopLabels =
+                pitchPhase === 'out' && local.oop_formation_name
+                  ? FORMATION_SLOT_LABELS[local.oop_formation_name]
+                  : undefined;
+              const slotBadgeLabel = oopLabels?.[idx] || slot.label;
               const activeX =
                 pitchPhase === 'out' && slot.oop_base_x !== undefined && slot.oop_base_x >= 0
                   ? slot.oop_base_x
@@ -323,20 +409,34 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                       color: idx === 0 ? '#ffffff' : contrastInkForHex(clubColors.primary),
                     }}
                     className={`w-10 h-10 rounded-full flex items-center justify-center font-display font-bold text-base border-2 shadow-md relative ${
-                      p && p.injured_days > 0
+                      unavailable
                         ? 'border-[#d95355]'
+                        : outOfPosGk
+                        ? 'border-[#f0c766]'
                         : isSel
                         ? 'border-[#e8c664] scale-110'
                         : 'border-white/95 group-hover:scale-105'
                     }`}
                   >
-                    {p ? p.shirt_number : slot.label}
-                    {p && p.injured_days > 0 && (
+                    {p ? p.shirt_number : slotBadgeLabel}
+                    {unavailable && (
                       <span
-                        title={`Injured (${p.injured_days}d) — will be auto-replaced on kickoff`}
+                        title={
+                          p && p.injured_days > 0
+                            ? `Injured (${p.injured_days}d) — will be auto-replaced on kickoff`
+                            : `Suspended (${p?.suspended_matches}m) — will be auto-replaced on kickoff`
+                        }
                         className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#d95355] text-white text-[9px] font-sans font-bold flex items-center justify-center border border-[#0e1014]"
                       >
-                        +
+                        !
+                      </span>
+                    )}
+                    {!unavailable && outOfPosGk && (
+                      <span
+                        title="Out-of-position goalkeeper assignment!"
+                        className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#d4a238] text-[#0e1014] text-[9px] font-sans font-bold flex items-center justify-center border border-[#0e1014]"
+                      >
+                        !
                       </span>
                     )}
                   </div>
@@ -344,7 +444,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                     {surname}
                   </div>
                   <div className="text-[10px] font-mono-num text-[#e2e7f0] bg-black/70 px-1.5 leading-tight mt-0.5 rounded-[2px]">
-                    {slot.label}
+                    {slotBadgeLabel}
                   </div>
                 </div>
               );
@@ -376,9 +476,14 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                 onChange={(e) => updateSlotRole(selectedSlot, e.target.value)}
                 className="ofm-select w-full font-semibold"
               >
-                {roles.map((r) => (
-                  <option key={r.id} value={r.id}>{r.label}</option>
-                ))}
+                {roles
+                  .filter((r) => {
+                    const isGkRole = r.id === 'Goalkeeper' || r.id === 'SweeperKeeper';
+                    return curSlot.slot_index === 0 || curSlot.position === 'GK' ? isGkRole : !isGkRole;
+                  })
+                  .map((r) => (
+                    <option key={r.id} value={r.id}>{r.label}</option>
+                  ))}
               </select>
               <p className="text-[11px] text-[#9da4b0] leading-relaxed bg-[#0f1115] p-2.5 border border-[#262a33]">
                 {ROLE_HINTS[curSlot.role] || 'Tactical role modifier active during live spatial simulation.'}
@@ -396,18 +501,20 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
             {squad.map((p) => {
               const inXI = assignedIds.has(p.id);
               const injured = p.injured_days > 0;
+              const suspended = (p.suspended_matches ?? 0) > 0;
+              const ineligible = injured || suspended;
               return (
                 <div
                   key={p.id}
-                  draggable={!injured}
+                  draggable={!ineligible}
                   onDragStart={() => {
-                    if (injured) return;
+                    if (ineligible) return;
                     setDragPlayerId(p.id);
                     setDragFromSlot(null);
                   }}
                   onClick={() => assignPlayerToSlot(selectedSlot, p.id, null)}
                   className={`px-3.5 py-2.5 flex items-center justify-between text-[13px] ${
-                    injured
+                    ineligible
                       ? 'opacity-65 bg-[#1b1416] text-[#c5a8aa] cursor-not-allowed'
                       : inXI
                       ? 'bg-[#182720] text-white cursor-grab active:cursor-grabbing'
@@ -422,6 +529,11 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                     {injured && (
                       <span className="px-1.5 py-0.5 bg-[#331a1c] border border-[#7a2e32] text-[#f09294] text-[10px] font-mono-num font-bold rounded-[2px] shrink-0">
                         INJ {p.injured_days}d
+                      </span>
+                    )}
+                    {suspended && (
+                      <span className="px-1.5 py-0.5 bg-[#2c2414] border border-[#7a6028] text-[#f0c766] text-[10px] font-mono-num font-bold rounded-[2px] shrink-0">
+                        SUS {p.suspended_matches}m
                       </span>
                     )}
                   </div>

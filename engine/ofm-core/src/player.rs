@@ -245,6 +245,10 @@ pub struct Player {
     pub suspended_matches: u8,
     #[serde(default)]
     pub seasons_unattached: u8,
+    #[serde(default)]
+    pub transfer_listed: bool,
+    #[serde(default)]
+    pub loan_listed: bool,
     pub season_stats: PlayerSeasonStats,
     pub career_history: Vec<CareerHistoryEntry>,
 }
@@ -417,29 +421,31 @@ impl Player {
     }
 
     /// Market-sensitive valuation factoring in ability, age curve, uncertain potential,
-    /// contract length, and club reputation.
+    /// contract length, transfer-list status, and club reputation — calibrated to club
+    /// transfer budgets across Tier 1 ($3.5M–$48M) and Tier 2 ($800K–$4.2M).
     pub fn market_value(&self, current_year: u32, club_reputation: u32) -> i64 {
         let ca = self.current_ability() as f64;
         let age = self.age_in_year(current_year) as f64;
         let pa = self.development.true_potential_ceiling.max(self.current_ability()) as f64;
 
-        // Non-linear valuation curve matching real football market economics
-        let base = ((ca / 100.0).powf(3.6)) * 14_000_000.0;
+        // Steep ability power curve anchored at CA=120 (~$5.6M baseline before multipliers)
+        let base = ((ca / 120.0).powf(4.7)) * 5_600_000.0;
 
-        // Potential premium for younger players
+        // Potential premium scales proportionally to base ability (so Tier 2 teenagers cost
+        // ~$0.8M–$2.5M rather than $16M–$33M, while elite wonderkids reach $35M–$55M).
         let pot_gap = (pa - ca).max(0.0);
-        let pot_age_weight = ((26.0 - age).max(0.0) / 10.0).min(1.0);
-        let pot_bonus = pot_gap * 240_000.0 * pot_age_weight * (ca / 110.0).max(0.5);
+        let pot_age_weight = ((25.0 - age).max(0.0) / 8.0).min(1.0);
+        let pot_bonus = base * (pot_gap / 55.0).min(0.85) * pot_age_weight * 0.58;
 
-        // Age multiplier: peaks 23–27, drops steeply past 30
+        // Age multiplier: peaks 22–26, drops steeply past 30
         let age_mult = if age <= 21.0 {
-            1.15
-        } else if age <= 27.0 {
-            1.20 - (age - 24.0).abs() * 0.03
-        } else if age <= 31.0 {
-            1.0 - (age - 27.0) * 0.14
+            1.12
+        } else if age <= 26.0 {
+            1.18 - (age - 24.0).abs() * 0.03
+        } else if age <= 30.0 {
+            1.02 - (age - 26.0) * 0.13
         } else {
-            (0.44 - (age - 31.0) * 0.08).max(0.08)
+            (0.46 - (age - 30.0) * 0.08).max(0.07)
         };
 
         // Contract remaining years multiplier (expiring contract depresses transfer fee)
@@ -449,15 +455,18 @@ impl Player {
             1 => 0.68,
             2 => 0.92,
             3 => 1.05,
-            _ => 1.15,
+            _ => 1.14,
         };
 
-        // Club reputation multiplier
-        let rep_mult = 0.65 + (club_reputation.min(10_000) as f64 / 10_000.0) * 0.70;
+        // Club reputation multiplier (Tier 2 ~0.42–0.70, Tier 1 ~0.75–1.30)
+        let rep_norm = (club_reputation.min(10_000) as f64 / 10_000.0).clamp(0.20, 1.0);
+        let rep_mult = 0.24 + rep_norm.powf(1.35) * 1.18;
 
-        let raw = (base + pot_bonus) * age_mult * contract_mult * rep_mult;
-        // Round to nearest 50k
-        ((raw / 50_000.0).round() as i64 * 50_000).max(50_000)
+        let list_mult = if self.transfer_listed { 0.82 } else { 1.0 };
+
+        let raw = (base + pot_bonus) * age_mult * contract_mult * rep_mult * list_mult;
+        let step = if raw < 1_000_000.0 { 25_000.0 } else { 50_000.0 };
+        (((raw / step).round() as i64) * (step as i64)).max(50_000)
     }
 
     /// Returns a suitability score [0.0, 1.0] for playing in a given position.

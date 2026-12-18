@@ -70,100 +70,102 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* Flat architectural matte desktop surfaces — crisp 3px corners, zero glossy gradients or drop-shadow bloat */
-.ofm-panel,
-.fm-card {
-  background-color: var(--bg-panel);
-  border: 1px solid var(--border-hairline);
-  border-radius: 3px;
-}
+/* Flat architectural matte desktop surfaces & controls in @layer components so Tailwind v4 utilities override cleanly */
+@layer components {
+  .ofm-panel,
+  .fm-card {
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-hairline);
+    border-radius: 3px;
+  }
 
-.ofm-panel-head,
-.fm-card-header {
-  background-color: var(--bg-elevated);
-  border-bottom: 1px solid var(--border-hairline);
-  padding: 0.6rem 0.9rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.065em;
-  text-transform: uppercase;
-  color: var(--ink-secondary);
-}
+  .ofm-panel-head,
+  .fm-card-header {
+    background-color: var(--bg-elevated);
+    border-bottom: 1px solid var(--border-hairline);
+    padding: 0.6rem 0.9rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.065em;
+    text-transform: uppercase;
+    color: var(--ink-secondary);
+  }
 
-.ofm-well {
-  background-color: var(--bg-well);
-  border: 1px solid var(--border-hairline);
-  border-radius: 3px;
-}
+  .ofm-well {
+    background-color: var(--bg-well);
+    border: 1px solid var(--border-hairline);
+    border-radius: 3px;
+  }
 
-/* Flat, sharp desktop form controls */
-.ofm-input,
-.ofm-select {
-  background-color: #0d1014;
-  border: 1px solid var(--border-strong);
-  border-radius: 3px;
-  color: var(--ink-primary);
-  font-size: 0.8125rem;
-  padding: 0.45rem 0.65rem;
-  outline: none;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
-}
-.ofm-input:focus,
-.ofm-select:focus {
-  border-color: #6b7b94;
-  background-color: #11151b;
-}
+  /* Flat, sharp desktop form controls */
+  .ofm-input,
+  .ofm-select {
+    background-color: #0d1014;
+    border: 1px solid var(--border-strong);
+    border-radius: 3px;
+    color: var(--ink-primary);
+    font-size: 0.8125rem;
+    padding: 0.45rem 0.65rem;
+    outline: none;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+  }
+  .ofm-input:focus,
+  .ofm-select:focus {
+    border-color: #6b7b94;
+    background-color: #11151b;
+  }
 
-.ofm-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.45rem;
-  background-color: #1c2028;
-  border: 1px solid var(--border-strong);
-  border-radius: 3px;
-  color: var(--ink-primary);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  padding: 0.45rem 0.85rem;
-  cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
-}
-.ofm-btn:hover:not(:disabled) {
-  background-color: #242a34;
-  border-color: #4a5364;
-}
-.ofm-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
+  .ofm-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    background-color: #1c2028;
+    border: 1px solid var(--border-strong);
+    border-radius: 3px;
+    color: var(--ink-primary);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    padding: 0.45rem 0.85rem;
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+  .ofm-btn:hover:not(:disabled) {
+    background-color: #242a34;
+    border-color: #4a5364;
+  }
+  .ofm-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
 
-.ofm-btn-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  background-color: var(--pitch-green);
-  border: 1px solid #28a871;
-  border-radius: 3px;
-  color: #ffffff;
-  font-size: 0.8125rem;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  padding: 0.5rem 1.05rem;
-  cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
-}
-.ofm-btn-primary:hover:not(:disabled) {
-  background-color: var(--pitch-green-hover);
-  border-color: #32be82;
-}
-.ofm-btn-primary:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
+  .ofm-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    background-color: var(--pitch-green);
+    border: 1px solid #28a871;
+    border-radius: 3px;
+    color: #ffffff;
+    font-size: 0.8125rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    padding: 0.5rem 1.05rem;
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+  .ofm-btn-primary:hover:not(:disabled) {
+    background-color: var(--pitch-green-hover);
+    border-color: #32be82;
+  }
+  .ofm-btn-primary:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
 }
 
 .sr-only-status {

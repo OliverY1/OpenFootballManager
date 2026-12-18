@@ -122,7 +122,7 @@ impl MatchPlayer {
 
     #[inline]
     pub fn fatigue_factor(&self) -> f32 {
-        0.72 + 0.28 * self.stamina.clamp(0.0, 1.0).sqrt()
+        0.75 + 0.25 * self.stamina.clamp(0.0, 1.0).sqrt()
     }
 
     /// Maximum sprint speed in m/s derived from Pace attribute and stamina.
@@ -152,8 +152,8 @@ impl MatchPlayer {
     /// Effective technical composure accounting for fatigue and home/morale modifier.
     pub fn effective_composure(&self, home_bonus: f32) -> f32 {
         let base = Player::norm(self.player.mental.composure);
-        let fatigue_pen = if self.stamina < 0.45 {
-            (0.45 - self.stamina) * 0.35
+        let fatigue_pen = if self.stamina < 0.42 {
+            (0.42 - self.stamina) * 0.26
         } else {
             0.0
         };

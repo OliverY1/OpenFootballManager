@@ -55,6 +55,11 @@ export const SquadView: React.FC<SquadViewProps> = ({ clubName, players, onSelec
 
     const factor = sortDir === 'ascending' ? 1 : -1;
     return [...list].sort((a, b) => {
+      if (sortKey === 'current_ability') {
+        const aca = a.current_ability ?? Math.round((a.scout_estimate.ability_low + a.scout_estimate.ability_high) / 2);
+        const bca = b.current_ability ?? Math.round((b.scout_estimate.ability_low + b.scout_estimate.ability_high) / 2);
+        return factor * (aca - bca);
+      }
       const av = a[sortKey];
       const bv = b[sortKey];
       if (typeof av === 'number' && typeof bv === 'number') {
@@ -63,6 +68,11 @@ export const SquadView: React.FC<SquadViewProps> = ({ clubName, players, onSelec
       return factor * collator.compare(String(av), String(bv));
     });
   }, [players, search, group, sortKey, sortDir]);
+
+  const availableCount = useMemo(
+    () => players.filter((p) => p.injured_days === 0 && (p.suspended_matches ?? 0) === 0).length,
+    [players]
+  );
 
   const sortHeader = (key: SortKey, label: string, alignRight = false) => (
     <th scope="col" className="sortable-th" aria-sort={sortKey === key ? sortDir : undefined}>
@@ -101,7 +111,7 @@ export const SquadView: React.FC<SquadViewProps> = ({ clubName, players, onSelec
             </button>
           ))}
           <span className="text-xs font-mono-num text-[#848d9e] ml-3">
-            {filtered.length} / {players.length} REGISTERED
+            {filtered.length} OF {players.length} PLAYERS • {availableCount} AVAILABLE
           </span>
         </div>
 
@@ -149,7 +159,10 @@ export const SquadView: React.FC<SquadViewProps> = ({ clubName, players, onSelec
           <tbody>
             {filtered.map((p) => {
               const condPct = Math.round(p.condition * 100);
-              const stars = abilityToStars(p.current_ability);
+              const approxCa =
+                p.current_ability ??
+                Math.round((p.scout_estimate.ability_low + p.scout_estimate.ability_high) / 2);
+              const stars = abilityToStars(approxCa);
               return (
                 <tr key={p.id} onClick={() => onSelectPlayer(p.id)} className="cursor-pointer">
                   <td className="px-3.5 py-2.5 font-mono-num font-bold text-[#9aa3b2]">{p.shirt_number}</td>
@@ -161,6 +174,26 @@ export const SquadView: React.FC<SquadViewProps> = ({ clubName, players, onSelec
                         INJ {p.injured_days}d
                       </span>
                     )}
+                    {(p.suspended_matches ?? 0) > 0 && (
+                      <span className="ml-1.5 px-1.5 py-0.5 bg-[#2c2414] border border-[#7a6028] text-[#f0c766] text-[10px] font-mono-num font-bold rounded-[2px]">
+                        SUS {p.suspended_matches}m
+                      </span>
+                    )}
+                    {p.is_loan && (
+                      <span className="ml-1.5 px-1.5 py-0.5 bg-[#192334] border border-[#36517d] text-[#8bc2fa] text-[10px] font-bold uppercase rounded-[2px]">
+                        LOAN
+                      </span>
+                    )}
+                    {p.transfer_listed && (
+                      <span className="ml-1.5 px-1.5 py-0.5 bg-[#2b2029] border border-[#6e3b5c] text-[#f0a5d8] text-[10px] font-bold uppercase rounded-[2px]">
+                        LST
+                      </span>
+                    )}
+                    {!p.transfer_listed && p.loan_listed && (
+                      <span className="ml-1.5 px-1.5 py-0.5 bg-[#1c2633] border border-[#3b5a7a] text-[#9ec7f0] text-[10px] font-bold uppercase rounded-[2px]">
+                        LOAN LST
+                      </span>
+                    )}
                   </td>
                   <td className="px-3 py-2.5">
                     <span className={`px-2 py-0.5 border text-xs font-bold rounded-[2px] ${posBadgeClass(p.position)}`}>
@@ -169,8 +202,16 @@ export const SquadView: React.FC<SquadViewProps> = ({ clubName, players, onSelec
                   </td>
                   <td className="px-3 py-2.5 text-right font-mono-num text-[#b4bcc9]">{p.age}</td>
                   <td className="px-3 py-2.5 text-right font-mono-num">
-                    <span className="font-bold text-white">{p.current_ability}</span>
-                    <span className="ml-2 text-xs text-[#e0b248]">{stars.toFixed(1)}★</span>
+                    {p.current_ability !== null ? (
+                      <>
+                        <span className="font-bold text-white">{p.current_ability}</span>
+                        <span className="ml-2 text-xs text-[#e0b248]">{stars.toFixed(1)}★</span>
+                      </>
+                    ) : (
+                      <span className="font-semibold text-[#d8dce3]">
+                        {p.scout_estimate.ability_low}–{p.scout_estimate.ability_high}
+                      </span>
+                    )}
                   </td>
                   <td className="px-3 py-2.5 font-mono-num text-[#9aa3b2]">
                     {p.scout_estimate.potential_low}–{p.scout_estimate.potential_high}

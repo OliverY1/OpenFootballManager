@@ -10,9 +10,23 @@ import type {
   IncomingTransferBid,
   LeagueTableRow,
   ScoutingAssignment,
+  SquadPlayerRow,
   TransferWindowStatus,
 } from '../types';
 import { ClubCrest } from '../components/ClubCrest';
+
+interface InspectedClubSquad {
+  club_id: string;
+  club_name: string;
+  is_own_club: boolean;
+  league_name: string;
+  manager_name: string;
+  stadium_name: string;
+  stadium_capacity: number;
+  reputation: number;
+  board_expectation_label: string;
+  players: SquadPlayerRow[];
+}
 
 /* ========================= LEAGUE TABLE ========================= */
 export const LeagueTableView: React.FC<{
@@ -21,9 +35,30 @@ export const LeagueTableView: React.FC<{
   competition: CompetitionInfo | null;
   competitions: CompetitionInfo[];
   onSelectCompetition: (compId: string) => void;
+  onSelectPlayer?: (playerId: string) => void;
   clubsMap: Record<string, { short_name: string; primary_color: string; secondary_color: string }>;
-}> = ({ rows, userClubId, competition, competitions, onSelectCompetition, clubsMap }) => (
-  <div className="h-full flex flex-col gap-2.5">
+}> = ({ rows, userClubId, competition, competitions, onSelectCompetition, onSelectPlayer, clubsMap }) => {
+  const [inspectedClub, setInspectedClub] = useState<InspectedClubSquad | null>(null);
+  const [loadingClubId, setLoadingClubId] = useState<string | null>(null);
+
+  const inspectClub = async (clubId: string) => {
+    if (inspectedClub?.club_id === clubId) {
+      setInspectedClub(null);
+      return;
+    }
+    setLoadingClubId(clubId);
+    try {
+      const res = await rpc<InspectedClubSquad>('get_squad', { club_id: clubId });
+      setInspectedClub(res);
+    } catch {
+      setInspectedClub(null);
+    } finally {
+      setLoadingClubId(null);
+    }
+  };
+
+  return (
+  <div className="h-full flex flex-col gap-2.5 min-h-0">
     <div className="ofm-panel px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
       <div className="flex items-center gap-3.5">
         <h2 className="font-display text-2xl font-bold uppercase text-white tracking-[0.04em]">
@@ -35,7 +70,10 @@ export const LeagueTableView: React.FC<{
               <button
                 key={comp.id}
                 type="button"
-                onClick={() => onSelectCompetition(comp.id)}
+                onClick={() => {
+                  setInspectedClub(null);
+                  onSelectCompetition(comp.id);
+                }}
                 className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-[0.05em] transition-colors cursor-pointer ${
                   competition?.id === comp.id
                     ? 'bg-[#252b37] text-white'
@@ -50,6 +88,7 @@ export const LeagueTableView: React.FC<{
       </div>
 
       <div className="flex items-center gap-4 text-xs text-[#b4bcc9]">
+        <span className="text-[11px] text-[#7c8494]">Click any club to inspect squad</span>
         <span className="inline-flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-[2px] bg-[#e0b248]" /> Champion
         </span>
@@ -71,7 +110,8 @@ export const LeagueTableView: React.FC<{
       </div>
     </div>
 
-    <div className="flex-1 min-h-0 ofm-panel overflow-auto">
+    <div className={`flex-1 min-h-0 grid gap-3 ${inspectedClub ? 'grid-cols-12' : 'grid-cols-1'}`}>
+    <div className={`${inspectedClub ? 'col-span-7' : ''} min-h-0 ofm-panel overflow-auto`}>
       <table className="ofm-table">
         <caption className="sr-only">{competition?.name || 'League'} standings</caption>
         <thead className="sticky top-0 z-10">
@@ -92,6 +132,7 @@ export const LeagueTableView: React.FC<{
         <tbody>
           {rows.map((r) => {
             const isUser = r.club_id === userClubId;
+            const isSelected = inspectedClub?.club_id === r.club_id;
             const vis = clubsMap[r.club_id];
             const zoneColor =
               r.zone === 'Champion'
@@ -106,9 +147,11 @@ export const LeagueTableView: React.FC<{
             return (
               <tr
                 key={r.club_id}
+                onClick={() => inspectClub(r.club_id)}
+                className="cursor-pointer"
                 style={{
                   boxShadow: `inset 3px 0 0 0 ${zoneColor}`,
-                  backgroundColor: isUser ? '#1d222b' : undefined,
+                  backgroundColor: isSelected ? '#232a36' : isUser ? '#1d222b' : undefined,
                 }}
               >
                 <td className="py-2 px-3 font-mono-num font-bold text-[#d8dce3]">{r.position}</td>
@@ -124,6 +167,9 @@ export const LeagueTableView: React.FC<{
                     <span className={isUser ? 'text-white font-bold' : 'text-[#d8dce3] font-medium'}>
                       {r.club_name}
                     </span>
+                    {loadingClubId === r.club_id && (
+                      <span className="text-[10px] font-mono-num text-[#7c8494]">…</span>
+                    )}
                   </div>
                 </td>
                 <td className="py-2 px-2 text-right font-mono-num text-[#9da4b0]">{r.played}</td>
@@ -160,8 +206,84 @@ export const LeagueTableView: React.FC<{
         </tbody>
       </table>
     </div>
+
+    {inspectedClub && (
+      <aside className="col-span-5 min-h-0 ofm-panel flex flex-col overflow-hidden">
+        <div className="ofm-panel-head">
+          <span>{inspectedClub.club_name} — Squad Roster</span>
+          <button
+            type="button"
+            onClick={() => setInspectedClub(null)}
+            className="text-[11px] text-[#9aa3b2] hover:text-white cursor-pointer"
+          >
+            Close
+          </button>
+        </div>
+        <div className="px-3.5 py-2.5 bg-[#101319] border-b border-[#232830] text-xs space-y-1">
+          <div className="flex items-center justify-between text-[#d8dce3]">
+            <span>Manager: <strong className="text-white">{inspectedClub.manager_name}</strong></span>
+            <span className="font-mono-num text-[#9aa3b2]">REP {Math.round(inspectedClub.reputation / 100)}/100</span>
+          </div>
+          <div className="flex items-center justify-between text-[#8e97a8]">
+            <span>{inspectedClub.stadium_name} ({inspectedClub.stadium_capacity.toLocaleString()})</span>
+            <span className="text-[#e0b248]">{inspectedClub.board_expectation_label}</span>
+          </div>
+        </div>
+        <div className="flex-1 min-h-0 overflow-auto">
+          <table className="ofm-table">
+            <caption className="sr-only">{inspectedClub.club_name} squad</caption>
+            <thead className="sticky top-0 z-10">
+              <tr>
+                <th scope="col" className="py-1.5 px-2.5 text-left">Player</th>
+                <th scope="col" className="py-1.5 px-1.5 text-left">Pos</th>
+                <th scope="col" className="py-1.5 px-1.5 text-right">Age</th>
+                <th scope="col" className="py-1.5 px-2 text-right">
+                  {inspectedClub.is_own_club ? 'CA' : 'CA Est.'}
+                </th>
+                <th scope="col" className="py-1.5 px-2.5 text-right">Value</th>
+              </tr>
+            </thead>
+            <tbody>
+              {inspectedClub.players.map((p) => (
+                <tr
+                  key={p.id}
+                  onClick={() => onSelectPlayer?.(p.id)}
+                  className={onSelectPlayer ? 'cursor-pointer' : undefined}
+                >
+                  <td className="py-1.5 px-2.5 font-semibold text-white">
+                    {p.name}
+                    {p.injured_days > 0 && (
+                      <span className="ml-1.5 text-[10px] font-mono-num text-[#f09294]">INJ</span>
+                    )}
+                    {(p.suspended_matches ?? 0) > 0 && (
+                      <span className="ml-1.5 text-[10px] font-mono-num text-[#f0c766]">SUS</span>
+                    )}
+                  </td>
+                  <td className="py-1.5 px-1.5">
+                    <span className={`px-1.5 py-0.5 border text-[10px] font-bold ${posBadgeClass(p.position)}`}>
+                      {p.position}
+                    </span>
+                  </td>
+                  <td className="py-1.5 px-1.5 text-right font-mono-num text-[#9da4b0]">{p.age}</td>
+                  <td className="py-1.5 px-2 text-right font-mono-num text-[#eceef2]">
+                    {p.current_ability !== null
+                      ? p.current_ability
+                      : `${p.scout_estimate.ability_low}–${p.scout_estimate.ability_high}`}
+                  </td>
+                  <td className="py-1.5 px-2.5 text-right font-mono-num text-[#5ce09e]">
+                    {formatMoney(p.market_value)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </aside>
+    )}
+    </div>
   </div>
-);
+  );
+};
 
 /* ========================= VALORIA FA CUP BRACKET ========================= */
 export const CupBracketView: React.FC<{
@@ -237,7 +359,7 @@ export const CupBracketView: React.FC<{
                     <div
                       key={tie.id}
                       className={`px-3.5 py-2.5 text-[13px] font-mono-num ${
-                        tie.is_user_match ? 'bg-[#202633] border-l-3 border-l-[#e0b248]' : 'bg-[#14171f]'
+                        tie.is_user_match ? 'bg-[#1e2430] ring-1 ring-inset ring-[#4a566e]' : 'bg-[#14171f]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 py-1">
@@ -447,7 +569,12 @@ export const TransfersView: React.FC<{
   const [subTab, setSubTab] = useState<'market' | 'bids' | 'scouts'>('market');
   const [query, setQuery] = useState('');
   const [pos, setPos] = useState('ALL');
-  const [freeOnly, setFreeOnly] = useState(false);
+  const [leagueFilter, setLeagueFilter] = useState('ALL');
+  const [maxValue, setMaxValue] = useState<string>('0');
+  const [listedOnly, setListedOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<'ca' | 'pa' | 'value' | 'age' | 'knowledge' | 'name'>('ca');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [page, setPage] = useState<number>(1);
   const [market, setMarket] = useState<any>(null);
   const [selected, setSelected] = useState<any>(null);
   const [fee, setFee] = useState('0');
@@ -455,22 +582,61 @@ export const TransfersView: React.FC<{
   const [isLoan, setIsLoan] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const loadMarket = async () => {
+  const loadMarket = async (overridePage?: number) => {
     try {
-      const res = await rpc('get_transfer_market', {
+      const parsedMaxVal = Number.parseInt(maxValue, 10);
+      const res = await rpc<any>('get_transfer_market', {
         query,
         position: pos,
-        free_agents_only: freeOnly,
+        league_id: leagueFilter,
+        free_agents_only: leagueFilter === 'FREE',
+        max_value: parsedMaxVal > 0 ? parsedMaxVal : undefined,
+        listed_only: listedOnly,
+        sort_by: sortBy,
+        sort_dir: sortDir,
+        page: overridePage ?? page,
+        page_size: 50,
       });
       setMarket(res);
+      if (typeof res?.page === 'number') setPage(res.page);
     } catch (e: any) {
       setMsg({ ok: false, text: e?.message || 'Unable to load transfer market' });
     }
   };
 
   useEffect(() => {
-    loadMarket();
-  }, [pos, freeOnly]);
+    loadMarket(1);
+  }, [pos, leagueFilter, maxValue, listedOnly, sortBy, sortDir]);
+
+  const toggleSort = (col: 'ca' | 'pa' | 'value' | 'age' | 'knowledge' | 'name') => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortBy(col);
+      setSortDir(col === 'name' || col === 'age' ? 'asc' : 'desc');
+    }
+  };
+
+  const renderSortTh = (
+    col: 'ca' | 'pa' | 'value' | 'age' | 'knowledge' | 'name',
+    label: string,
+    alignRight = false
+  ) => (
+    <th
+      scope="col"
+      className="sortable-th"
+      aria-sort={sortBy === col ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
+    >
+      <button
+        type="button"
+        aria-description="Sortable"
+        onClick={() => toggleSort(col)}
+        className={alignRight ? 'justify-end' : 'justify-start'}
+      >
+        {label}
+      </button>
+    </th>
+  );
 
   const chooseTarget = (p: any) => {
     setSelected(p);
@@ -632,49 +798,111 @@ export const TransfersView: React.FC<{
       {subTab === 'market' && (
         <>
           <div className="ofm-panel px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-[#666e7d] absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && loadMarket()}
-                  placeholder="Search player database..."
+                  onKeyDown={(e) => e.key === 'Enter' && loadMarket(1)}
+                  placeholder="Search player, club or nation..."
                   className="ofm-input pl-8 w-52"
                 />
               </div>
-              <select value={pos} onChange={(e) => setPos(e.target.value)} className="ofm-select">
+              <select
+                aria-label="Position filter"
+                value={pos}
+                onChange={(e) => setPos(e.target.value)}
+                className="ofm-select"
+              >
                 {['ALL', 'GK', 'LB', 'CB', 'RB', 'LWB', 'RWB', 'DM', 'CM', 'LM', 'RM', 'AM', 'LW', 'RW', 'ST'].map((p) => (
-                  <option key={p} value={p}>{p}</option>
+                  <option key={p} value={p}>{p === 'ALL' ? 'All Pos' : p}</option>
                 ))}
               </select>
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#d8dce3] cursor-pointer px-1.5">
-                <input type="checkbox" checked={freeOnly} onChange={(e) => setFreeOnly(e.target.checked)} />
-                Free Agents Only
+              <select
+                aria-label="Competition or Free Agents filter"
+                value={leagueFilter}
+                onChange={(e) => setLeagueFilter(e.target.value)}
+                className="ofm-select"
+              >
+                <option value="ALL">All Leagues &amp; Free Agents</option>
+                {(market?.competitions || []).map((c: CompetitionInfo) => (
+                  <option key={c.id} value={c.id}>
+                    Tier {c.tier}: {c.name}
+                  </option>
+                ))}
+                <option value="FREE">Free Agents Only</option>
+              </select>
+              <select
+                aria-label="Maximum valuation filter"
+                value={maxValue}
+                onChange={(e) => setMaxValue(e.target.value)}
+                className="ofm-select"
+              >
+                <option value="0">Any Value</option>
+                <option value="1000000">Max $1.0M</option>
+                <option value="2500000">Max $2.5M</option>
+                <option value="5000000">Max $5.0M</option>
+                <option value="10000000">Max $10M</option>
+                <option value="25000000">Max $25M</option>
+              </select>
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#d8dce3] cursor-pointer px-1">
+                <input
+                  type="checkbox"
+                  checked={listedOnly}
+                  onChange={(e) => setListedOnly(e.target.checked)}
+                />
+                Listed / Free
               </label>
-              <button type="button" onClick={loadMarket} className="ofm-btn">
+              <button type="button" onClick={() => loadMarket(1)} className="ofm-btn py-1.5 px-3">
                 Search
               </button>
             </div>
-            <span className="text-[11px] font-mono-num text-[#666e7d]">
-              {market?.players?.length || 0} PLAYERS SHOWN
-            </span>
+            <div className="flex items-center gap-2 text-[11px] font-mono-num text-[#8e97a8]">
+              <span>
+                {market?.total_matching ?? (market?.players?.length || 0)} MATCHING
+              </span>
+              {(market?.total_pages ?? 1) > 1 && (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={page <= 1}
+                    onClick={() => loadMarket(page - 1)}
+                    className="ofm-btn py-0.5 px-2 text-[11px]"
+                  >
+                    Prev
+                  </button>
+                  <span className="px-1.5 text-[#d8dce3]">
+                    {market.page} / {market.total_pages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={page >= (market?.total_pages ?? 1)}
+                    onClick={() => loadMarket(page + 1)}
+                    className="ofm-btn py-0.5 px-2 text-[11px]"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
             <div className="col-span-8 ofm-panel overflow-auto">
               <table className="ofm-table">
+                <caption className="sr-only">Scouting and transfer targets database</caption>
                 <thead className="sticky top-0 z-10">
                   <tr>
-                    <th scope="col" className="py-2 px-3 text-left">Player</th>
+                    {renderSortTh('name', 'Player')}
                     <th scope="col" className="py-2 px-2 text-left">Pos</th>
-                    <th scope="col" className="py-2 px-2 text-right">Age</th>
+                    {renderSortTh('age', 'Age', true)}
                     <th scope="col" className="py-2 px-2 text-left">Club</th>
                     <th scope="col" className="py-2 px-2 text-center">Rec</th>
-                    <th scope="col" className="py-2 px-2 text-right">Know</th>
-                    <th scope="col" className="py-2 px-2 text-right">CA Est.</th>
-                    <th scope="col" className="py-2 px-2 text-right">PA Est.</th>
-                    <th scope="col" className="py-2 px-3 text-right">Value</th>
+                    {renderSortTh('knowledge', 'Know', true)}
+                    {renderSortTh('ca', 'CA Est.', true)}
+                    {renderSortTh('pa', 'PA Est.', true)}
+                    {renderSortTh('value', 'Value', true)}
                   </tr>
                 </thead>
                 <tbody>
@@ -685,7 +913,19 @@ export const TransfersView: React.FC<{
                       className="cursor-pointer"
                       style={selected?.id === p.id ? { backgroundColor: '#1f242e' } : undefined}
                     >
-                      <td className="py-2 px-3 font-semibold text-white">{p.name}</td>
+                      <td className="py-2 px-3 font-semibold text-white">
+                        <span>{p.name}</span>
+                        {p.transfer_listed && (
+                          <span className="ml-1.5 px-1 py-0.5 bg-[#2b2029] border border-[#6e3b5c] text-[#f0a5d8] text-[9px] font-bold uppercase rounded-[2px]">
+                            LST
+                          </span>
+                        )}
+                        {!p.transfer_listed && p.loan_listed && (
+                          <span className="ml-1.5 px-1 py-0.5 bg-[#1c2633] border border-[#3b5a7a] text-[#9ec7f0] text-[9px] font-bold uppercase rounded-[2px]">
+                            LOAN
+                          </span>
+                        )}
+                      </td>
                       <td className="py-2 px-2">
                         <span className={`px-1.5 py-0.5 border text-[10px] font-bold ${posBadgeClass(p.position)}`}>
                           {p.position}
@@ -710,7 +950,9 @@ export const TransfersView: React.FC<{
                         {p.knowledge_pct ?? 30}%
                       </td>
                       <td className="py-2 px-2 text-right font-mono-num text-[#eceef2]">
-                        {p.scout_estimate.ability_low}–{p.scout_estimate.ability_high}
+                        {p.exact_ca !== null && p.exact_ca !== undefined
+                          ? p.exact_ca
+                          : `${p.scout_estimate.ability_low}–${p.scout_estimate.ability_high}`}
                       </td>
                       <td className="py-2 px-2 text-right font-mono-num text-[#7c8494]">
                         {p.scout_estimate.potential_low}–{p.scout_estimate.potential_high}

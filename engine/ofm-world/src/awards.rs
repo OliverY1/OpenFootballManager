@@ -123,8 +123,12 @@ pub fn compute_season_awards(
             club_name: club_name_of(p),
             position: p.position.short_label().to_string(),
             metric_label: format!(
-                "{} league goals ({} apps, {:.2} xG)",
-                lg_goals(p), lg_apps(p), p.season_stats.xg
+                "{} league goal{} ({} app{}, {:.2} xG)",
+                lg_goals(p),
+                if lg_goals(p) == 1 { "" } else { "s" },
+                lg_apps(p),
+                if lg_apps(p) == 1 { "" } else { "s" },
+                p.season_stats.xg
             ),
         });
 
@@ -146,8 +150,12 @@ pub fn compute_season_awards(
             club_name: club_name_of(p),
             position: p.position.short_label().to_string(),
             metric_label: format!(
-                "{} league assists ({} key passes, {:.2} xA)",
-                lg_assists(p), p.season_stats.key_passes, p.season_stats.xa
+                "{} league assist{} ({} key pass{}, {:.2} xA)",
+                lg_assists(p),
+                if lg_assists(p) == 1 { "" } else { "s" },
+                p.season_stats.key_passes,
+                if p.season_stats.key_passes == 1 { "" } else { "es" },
+                p.season_stats.xa
             ),
         });
 
@@ -258,39 +266,43 @@ pub fn compute_season_awards(
             ),
         });
 
-    // 6. Manager of the Season (club outperforming expectation + points per game + title bonus)
-    let manager_of_the_season = table
-        .iter()
-        .filter_map(|row| {
-            let club = clubs.get(&row.club_id)?;
-            let expected = expected_position_ceiling(club.board_expectation, table.len()) as f32;
-            let overperf = expected - row.position as f32;
-            let ppg = if row.played == 0 {
-                0.0
-            } else {
-                row.points as f32 / row.played as f32
-            };
-            let title_bonus = if row.position == 1 { 4.2 } else { 0.0 };
-            let score = ppg * 10.0 + overperf * 1.15 + title_bonus;
-            let mgr_name = if club.id == user_club_id {
-                user_manager_name.to_string()
-            } else {
-                club.manager.name.clone()
-            };
-            Some((score, row, club, mgr_name))
-        })
-        .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.position.cmp(&a.1.position)))
-        .map(|(_, row, club, mgr_name)| AwardWinner {
-            award_name: "Manager of the Season".to_string(),
-            recipient_id: club.id.clone(),
-            recipient_name: mgr_name,
-            club_name: club.name.clone(),
-            position: "MGR".to_string(),
-            metric_label: format!(
-                "#{} place — {} pts ({}W-{}D-{}L, GD {:+})",
-                row.position, row.points, row.won, row.drawn, row.lost, row.goal_difference
-            ),
-        });
+    // 6. Manager of the Season (only populated once at least 1 matchday has been played)
+    let manager_of_the_season = if max_played == 0 {
+        None
+    } else {
+        table
+            .iter()
+            .filter_map(|row| {
+                let club = clubs.get(&row.club_id)?;
+                let expected = expected_position_ceiling(club.board_expectation, table.len()) as f32;
+                let overperf = expected - row.position as f32;
+                let ppg = if row.played == 0 {
+                    0.0
+                } else {
+                    row.points as f32 / row.played as f32
+                };
+                let title_bonus = if row.position == 1 { 4.2 } else { 0.0 };
+                let score = ppg * 10.0 + overperf * 1.15 + title_bonus;
+                let mgr_name = if club.id == user_club_id {
+                    user_manager_name.to_string()
+                } else {
+                    club.manager.name.clone()
+                };
+                Some((score, row, club, mgr_name))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.position.cmp(&a.1.position)))
+            .map(|(_, row, club, mgr_name)| AwardWinner {
+                award_name: "Manager of the Season".to_string(),
+                recipient_id: club.id.clone(),
+                recipient_name: mgr_name,
+                club_name: club.name.clone(),
+                position: "MGR".to_string(),
+                metric_label: format!(
+                    "#{} place — {} pts ({}W-{}D-{}L, GD {:+})",
+                    row.position, row.points, row.won, row.drawn, row.lost, row.goal_difference
+                ),
+            })
+    };
 
     // 7. Team of the Season (4-3-3 Best XI strictly from real simulated stats)
     let pick_top = |cat: PositionCategory, count: usize, slot_labels: &[&str]| -> Vec<BestXiPlayer> {

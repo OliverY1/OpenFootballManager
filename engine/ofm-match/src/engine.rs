@@ -192,6 +192,7 @@ pub struct MatchEngine {
     pub referee: RefereeProfile,
     pub home_talk: TeamTalkEffect,
     pub away_talk: TeamTalkEffect,
+    pre_match_intro: Option<String>,
 
     pub events: Vec<MatchEvent>,
     pub telemetry: MatchTelemetry,
@@ -311,10 +312,17 @@ impl MatchEngine {
                 } else {
                     &away.club_name
                 };
-                pre_match_story = Some(format!(
-                    "{} look fiercely organized and motivated as big underdogs today.",
-                    udog_name
-                ));
+                pre_match_story = Some(if ca_gap >= 24.0 {
+                    format!(
+                        "{} look fiercely organized and motivated as big underdogs today.",
+                        udog_name
+                    )
+                } else {
+                    format!(
+                        "{} look sharp, organized and eager to test the favorites today.",
+                        udog_name
+                    )
+                });
             }
             // Heavy favorites occasionally start complacent, inversely proportional to squad professionalism
             let complacency_prob = (0.17 - ((fav_prof - 1.0) / 19.0) * 0.10).clamp(0.05, 0.18);
@@ -371,6 +379,7 @@ impl MatchEngine {
             referee,
             home_talk: TeamTalkEffect::default(),
             away_talk: TeamTalkEffect::default(),
+            pre_match_intro: None,
             events: Vec::new(),
             telemetry: MatchTelemetry::default(),
             rng,
@@ -389,14 +398,7 @@ impl MatchEngine {
                 engine.home_club_name, engine.away_club_name
             )
         };
-        engine.push_event(
-            TeamSide::Home,
-            None,
-            None,
-            Vec2::new(HALF_LENGTH, HALF_WIDTH),
-            MatchEventKind::Kickoff,
-            intro,
-        );
+        engine.pre_match_intro = Some(intro);
         engine
     }
 
@@ -841,6 +843,18 @@ impl MatchEngine {
 
     fn step_one_tick(&mut self) {
         self.tick += 1;
+        if self.tick == 1 {
+            if let Some(intro) = self.pre_match_intro.take() {
+                self.push_event(
+                    TeamSide::Home,
+                    None,
+                    None,
+                    Vec2::new(HALF_LENGTH, HALF_WIDTH),
+                    MatchEventKind::Kickoff,
+                    intro,
+                );
+            }
+        }
         self.home_transition_timer = (self.home_transition_timer - DT).max(0.0);
         self.away_transition_timer = (self.away_transition_timer - DT).max(0.0);
         self.home_talk.step(DT);
@@ -2869,7 +2883,9 @@ impl MatchEngine {
                             is_through_ball: fl.kind == FlightKind::ThroughBall,
                             is_cross: fl.kind == FlightKind::Cross,
                         },
-                        if fl.kind == FlightKind::ThroughBall {
+                        if fl.kicker_id == winner_id {
+                            String::new()
+                        } else if fl.kind == FlightKind::ThroughBall {
                             format!("Incisive through ball by {} finds {}!", fl.kicker_name, winner_name)
                         } else if fl.kind == FlightKind::Cross {
                             format!("{} delivers a cross toward {}!", fl.kicker_name, winner_name)
@@ -3295,7 +3311,26 @@ fn resolve_lineup(tactics: &TeamTactics, squad: &[Player], club_id: &str) -> (Ve
             picked_ids.push(p.id.clone());
         }
     }
-    // Ensure up to 7 bench players
+    // Ensure up to 7 bench players: at most 1 GK unless outfield depth is exhausted
+    let mut bench_gks = bench
+        .iter()
+        .filter(|p| p.position == ofm_core::Position::GK)
+        .count();
+    for p in squad {
+        if bench.len() >= 7 {
+            break;
+        }
+        if !picked_ids.contains(&p.id) && p.is_available() {
+            if p.position == ofm_core::Position::GK && bench_gks >= 1 {
+                continue;
+            }
+            if p.position == ofm_core::Position::GK {
+                bench_gks += 1;
+            }
+            bench.push(p.clone());
+            picked_ids.push(p.id.clone());
+        }
+    }
     for p in squad {
         if bench.len() >= 7 {
             break;
@@ -3392,6 +3427,8 @@ fn trialist_player(club_id: &str, n: usize, position: ofm_core::Position) -> Pla
         injury_history: vec![],
         suspended_matches: 0,
         seasons_unattached: 0,
+        transfer_listed: false,
+        loan_listed: false,
         season_stats: PlayerSeasonStats::default(),
         career_history: vec![],
     }
@@ -3510,6 +3547,8 @@ mod tests {
             injury_history: vec![],
             suspended_matches: 0,
             seasons_unattached: 0,
+            transfer_listed: false,
+            loan_listed: false,
             season_stats: PlayerSeasonStats::default(),
             career_history: vec![],
         }

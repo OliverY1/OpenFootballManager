@@ -310,8 +310,12 @@ pub fn choose_ball_carrier_action(
         - pressure * 1.35
         + rng.normal_clamped(0.0, 0.20, -0.30, 0.30);
 
-    // 4. Emergency Clearance in own defensive third under heavy pressure
-    if rel_x < 24.0 && pressure > 0.85 && best_pass.as_ref().map(|b| b.3 < 1.15).unwrap_or(true) {
+    // 4. Defensive / Emergency Clearance in own defensive third or penalty box under pressure
+    let pass_score_est = best_pass.as_ref().map(|b| b.3).unwrap_or(-10.0);
+    let in_danger_zone = rel_x < 22.0 && (carrier.pos.y - HALF_WIDTH).abs() < 22.0;
+    if (rel_x < 30.0 && pressure > 0.54 && pass_score_est < 1.42)
+        || (in_danger_zone && pressure > 0.42 && pass_score_est < 1.55)
+    {
         return CarrierAction::Clear;
     }
 

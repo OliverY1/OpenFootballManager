@@ -298,12 +298,31 @@ pub fn aggregate_match_stats(
                 if ctx.on_target {
                     team_stats.shots_on_target += 1;
                 }
+                // Normalize coordinates across halves & extra time so Home shots always attack right (x -> 105)
+                // and Away shots always attack left (x -> 0) on the Data Hub Shot Map.
+                let dist_right = ev
+                    .position
+                    .distance(ofm_core::Vec2::new(ofm_core::PITCH_LENGTH, ofm_core::HALF_WIDTH));
+                let dist_left = ev
+                    .position
+                    .distance(ofm_core::Vec2::new(0.0, ofm_core::HALF_WIDTH));
+                let attacked_right =
+                    (dist_right - ctx.distance).abs() <= (dist_left - ctx.distance).abs();
+                let want_right = ev.team == TeamSide::Home;
+                let (norm_x, norm_y) = if attacked_right == want_right {
+                    (ev.position.x, ev.position.y)
+                } else {
+                    (
+                        ofm_core::PITCH_LENGTH - ev.position.x,
+                        ofm_core::PITCH_WIDTH - ev.position.y,
+                    )
+                };
                 shots_log.push(ShotLogEntry {
                     minute: ev.minute,
                     team: ev.team,
                     player_name: ev.player_name.clone().unwrap_or_default(),
-                    x: ev.position.x,
-                    y: ev.position.y,
+                    x: norm_x,
+                    y: norm_y,
                     xg: ctx.xg,
                     on_target: ctx.on_target,
                     is_goal: false,

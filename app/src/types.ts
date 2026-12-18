@@ -337,8 +337,9 @@ export interface SquadPlayerRow {
   position: string;
   age: number;
   nationality: string;
-  current_ability: number;
+  current_ability: number | null;
   scout_estimate: ScoutEstimate;
+  knowledge_pct?: number;
   condition: number;
   morale: number;
   weekly_wage: number;
@@ -349,6 +350,10 @@ export interface SquadPlayerRow {
   assists: number;
   avg_rating: number;
   injured_days: number;
+  suspended_matches?: number;
+  transfer_listed?: boolean;
+  loan_listed?: boolean;
+  is_loan?: boolean;
 }
 
 export interface PlayerProfileData {
@@ -378,6 +383,9 @@ export interface PlayerProfileData {
     morale: number;
     injury_days_remaining?: number;
     active_injury?: string | null;
+    suspended_matches?: number;
+    transfer_listed?: boolean;
+    loan_listed?: boolean;
     injury_history?: {
       date: string;
       description: string;
@@ -395,8 +403,12 @@ export interface PlayerProfileData {
   };
   club_name: string;
   age: number;
-  current_ability: number;
+  current_ability: number | null;
+  attribute_ranges?: Record<string, string>;
+  is_fully_scouted?: boolean;
+  knowledge_pct?: number;
   market_value: number;
+  severance_estimate?: number;
   scout_estimate: ScoutEstimate;
   scout_report?: {
     knowledge_pct: number;
@@ -656,6 +668,7 @@ export interface PlayerMedicalReport {
   risk_level: 'Low' | 'Moderate' | 'Elevated' | 'Critical';
   active_injury: string | null;
   injury_days_remaining: number;
+  suspended_matches?: number;
   is_rested: boolean;
   past_injuries_count: number;
   recommendation: string;
@@ -732,6 +745,7 @@ export interface CareerOverviewData {
   };
   win_rate_pct: number;
   badge_label: string;
+  personal_coaching_rating?: number;
   next_badge_label: string | null;
   next_badge_cost: number | null;
   tactical_identity: string;
@@ -743,6 +757,8 @@ export interface CareerOverviewData {
     balance: number;
     transfer_budget: number;
     head_coach_rating: number;
+    training_upgrade_cost?: number;
+    youth_upgrade_cost?: number;
   };
   season_history: SeasonHistoryEntry[];
 }
@@ -917,10 +933,12 @@ export interface CompletedMatchSummary {
   home_possession_pct: number;
   away_possession_pct: number;
   is_user_home: boolean;
+  is_knockout?: boolean;
 }
 
 export interface CompletedMatchRecord {
   fixture_id: string;
+  is_knockout?: boolean;
   matchday: number;
   date: string;
   home_club_id: string;

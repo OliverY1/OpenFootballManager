@@ -31,6 +31,10 @@ export const DataHubView: React.FC<{
       const res = await rpc<DataHubResponse>('get_data_hub', compId ? { competition_id: compId } : {});
       setData(res);
       if (res.hub.latest_match) {
+        const latestSummary = res.hub.user_matches.find(
+          (m) => m.fixture_id === res.hub.latest_match?.fixture_id
+        );
+        setFocusSide(latestSummary && !latestSummary.is_user_home ? 'Away' : 'Home');
         setSelectedMatch({
           record: res.hub.latest_match,
           homeName: res.hub.latest_home_name,
@@ -55,6 +59,10 @@ export const DataHubView: React.FC<{
         home_color: string;
         away_color: string;
       }>('get_match_analysis', { fixture_id: fixtureId });
+      const summary = data?.hub.user_matches.find((m) => m.fixture_id === fixtureId);
+      if (summary) {
+        setFocusSide(summary.is_user_home ? 'Home' : 'Away');
+      }
       setSelectedMatch({
         record: res.match,
         homeName: res.home_name,
@@ -161,7 +169,10 @@ export const DataHubView: React.FC<{
                   >
                     {hub.user_matches.map((m) => (
                       <option key={m.fixture_id} value={m.fixture_id}>
-                        MD {m.matchday} ({m.date}) — {m.home_name} {m.home_goals}-{m.away_goals} {m.away_name} (xG{' '}
+                        {m.is_knockout || m.fixture_id.startsWith('cup_')
+                          ? `Cup (${m.date})`
+                          : `MD ${m.matchday} (${m.date})`}{' '}
+                        — {m.home_name} {m.home_goals}-{m.away_goals} {m.away_name} (xG{' '}
                         {m.home_xg.toFixed(2)}–{m.away_xg.toFixed(2)})
                       </option>
                     ))}
@@ -679,36 +690,51 @@ const LeagueScatterPlot: React.FC<{
         {bottomLeftTag}
       </text>
 
-      {rows.map((r) => {
-        const cx = px(xAccessor(r));
-        const cy = py(yAccessor(r));
-        return (
-          <g key={r.club_id}>
-            <circle
-              cx={cx}
-              cy={cy}
-              r={r.is_user ? 6.5 : 4.6}
-              fill={r.is_user ? '#24ad73' : '#94a3b8'}
-              stroke={r.is_user ? '#ffffff' : '#111319'}
-              strokeWidth={r.is_user ? 1.8 : 1}
-            >
-              <title>
-                {r.club_name}: X={xAccessor(r).toFixed(2)}, Y={yAccessor(r).toFixed(2)}
-              </title>
-            </circle>
-            <text
-              x={cx}
-              y={cy - (r.is_user ? 9 : 7)}
-              textAnchor="middle"
-              fill={r.is_user ? '#5ce09e' : '#c5ccd8'}
-              fontSize={r.is_user ? '9.5' : '8'}
-              fontWeight={r.is_user ? '700' : '500'}
-            >
-              {r.short_name}
-            </text>
-          </g>
-        );
-      })}
+      {(() => {
+        const placed: { x: number; y: number }[] = [];
+        return rows.map((r) => {
+          const cx = px(xAccessor(r));
+          const cy = py(yAccessor(r));
+          const baseY = cy - (r.is_user ? 9 : 7);
+          let labelY = baseY;
+          let labelX = cx;
+          for (const prev of placed) {
+            if (Math.abs(prev.x - labelX) < 22 && Math.abs(prev.y - labelY) < 10) {
+              labelY = cy + (r.is_user ? 14 : 12);
+              if (Math.abs(prev.x - labelX) < 16 && Math.abs(prev.y - labelY) < 10) {
+                labelX = cx + (cx > 220 ? -14 : 14);
+              }
+            }
+          }
+          placed.push({ x: labelX, y: labelY });
+          return (
+            <g key={r.club_id}>
+              <circle
+                cx={cx}
+                cy={cy}
+                r={r.is_user ? 6.5 : 4.6}
+                fill={r.is_user ? '#24ad73' : '#94a3b8'}
+                stroke={r.is_user ? '#ffffff' : '#111319'}
+                strokeWidth={r.is_user ? 1.8 : 1}
+              >
+                <title>
+                  {r.club_name}: X={xAccessor(r).toFixed(2)}, Y={yAccessor(r).toFixed(2)}
+                </title>
+              </circle>
+              <text
+                x={labelX}
+                y={labelY}
+                textAnchor="middle"
+                fill={r.is_user ? '#5ce09e' : '#c5ccd8'}
+                fontSize={r.is_user ? '9.5' : '8'}
+                fontWeight={r.is_user ? '700' : '500'}
+              >
+                {r.short_name}
+              </text>
+            </g>
+          );
+        });
+      })()}
 
       {/* Axis labels */}
       <text x="218" y="236" textAnchor="middle" fill="#848d9e" fontSize="9.5">

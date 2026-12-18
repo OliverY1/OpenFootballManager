@@ -67,6 +67,18 @@ impl CoachingBadge {
             Self::ContinentalPro => 1300,
         }
     }
+
+    /// Personal coaching rating (1..=20) conferred by the manager's earned licence.
+    pub fn base_coaching_rating(self) -> u8 {
+        match self {
+            Self::NationalC => 10,
+            Self::NationalB => 12,
+            Self::NationalA => 14,
+            Self::ContinentalB => 16,
+            Self::ContinentalA => 18,
+            Self::ContinentalPro => 20,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +201,17 @@ impl ManagerProfile {
             (self.wins as f32 / self.matches_managed as f32) * 100.0
         }
     }
+
+    pub fn personal_coaching_rating(&self) -> u8 {
+        let rep_bonus = if self.reputation >= 8500 {
+            2
+        } else if self.reputation >= 7000 {
+            1
+        } else {
+            0
+        };
+        (self.coaching_badge.base_coaching_rating() + rep_bonus).min(20)
+    }
 }
 
 pub fn derive_tactical_identity(tactics: &TeamTactics) -> String {
@@ -296,22 +319,27 @@ pub fn compute_board_confidence(
         (form_points / denom).clamp(0.0, 1.0)
     };
 
-    let pos_delta = expected as i32 - pos as i32; // positive = beating expectation
-    let season_weight = (played as f32 / 10.0).clamp(0.25, 1.0);
-    let raw_comp = 64.0 + (pos_delta as f32 * 5.8 * season_weight) + ((form_ratio - 0.5) * 26.0);
+    // Before a ball is kicked (played == 0), alphabetical table rank must not distort confidence
+    let pos_delta = if played == 0 {
+        0
+    } else {
+        expected as i32 - pos as i32
+    };
+    let season_weight = if played == 0 {
+        0.0
+    } else {
+        (played as f32 / 10.0).clamp(0.25, 1.0)
+    };
+    let raw_comp = 68.0 + (pos_delta as f32 * 5.8 * season_weight) + ((form_ratio - 0.5) * 26.0);
     let competition_score = raw_comp.clamp(12.0, 99.0).round() as u8;
 
-    // Finance score (0..=100)
+    // Finance score (0..=100) — continuous with cash balance so positive cash flow recovers score
     let mut raw_fin: f32 = match ffp_status {
-        "Compliant" => 78.0,
-        "Watchlist" => 54.0,
-        _ => 26.0,
+        "Compliant" => 74.0,
+        "Watchlist" => 52.0,
+        _ => 24.0,
     };
-    if club.finances.balance > 25_000_000 {
-        raw_fin += 12.0;
-    } else if club.finances.balance < 0 {
-        raw_fin -= 18.0;
-    }
+    raw_fin += (club.finances.balance as f32 / 3_000_000.0).clamp(-20.0, 20.0);
     let finance_score = raw_fin.clamp(10.0, 98.0).round() as u8;
 
     // Dynamics score
@@ -346,9 +374,11 @@ pub fn compute_board_confidence(
     .to_string();
 
     let pos_ord = ordinal(pos);
+    let n_clubs = table.len().max(8) as u32;
+    let in_relegation_zone = pos > n_clubs.saturating_sub(3);
     let board_summary = if played < 3 {
         format!(
-            "Early in the campaign — the board expects {} (top {} finish) and sustainable finances.",
+            "Early in the campaign — the board expects '{}' (top {} finish) and sustainable finances.",
             club.board_expectation.label(),
             expected
         )
@@ -359,7 +389,12 @@ pub fn compute_board_confidence(
             club.board_expectation.label(),
             ffp_status
         )
-    } else if pos > expected + 3 {
+    } else if in_relegation_zone && club.board_expectation == BoardExpectation::AvoidRelegation && pos > expected {
+        format!(
+            "Sitting {} inside the relegation zone puts the club below its 'Avoid Relegation' target — points are needed urgently.",
+            pos_ord
+        )
+    } else if pos > expected + 2 || overall < 48 {
         format!(
             "Sitting {} leaves the club behind its '{}' objective (top {}). Results must improve quickly.",
             pos_ord,
@@ -499,11 +534,23 @@ pub fn generate_replacement_ai_manager(
         adaptability: rng.range_f32(0.42, 0.86),
         tactical_knowledge: tac_base,
         man_management: mm_base,
+        appointed_matchday: 0,
     }
 }
 
 /// Evaluates how secure an AI club's current manager is (0..=100).
+/// Pre-season / opening 2 matches and newly appointed mid-season replacements receive
+/// a honeymoon grace window so alphabetical MD1 standings or inherited crises never
+/// mark a manager as "Under Pressure / Insecure" before they have managed games.
 pub fn evaluate_ai_manager_security(club: &Club, row: &LeagueTableRow, league_size: usize) -> u8 {
+    if row.played < 3 {
+        return 72;
+    }
+    if club.manager.appointed_matchday > 0
+        && row.played < club.manager.appointed_matchday.saturating_add(4)
+    {
+        return 70;
+    }
     let expected = expected_position_ceiling(club.board_expectation, league_size);
     let pos_delta = expected as i32 - row.position as i32;
     let weight = (row.played as f32 / 12.0).clamp(0.25, 1.0);

@@ -282,6 +282,7 @@ mod tests {
                 adaptability: 0.5,
                 tactical_knowledge: 12,
                 man_management: 12,
+                appointed_matchday: 0,
             },
         }
     }

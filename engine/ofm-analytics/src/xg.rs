@@ -29,8 +29,8 @@ pub fn compute_shot_xg(input: XgInput) -> (f32, f32, f32) {
     }
 
     // Calibrated empirically to European top-5 league shot conversion & ofm-match goalkeeper biomechanics
-    // so aggregate Goals / xG tracks ~0.95–1.10 cleanly!
-    let mut logit = -1.28 - 0.095 * distance + 1.25 * angle - 0.65 * input.defensive_pressure.clamp(0.0, 1.5);
+    // so aggregate Goals / xG tracks ~0.95–1.05 cleanly!
+    let mut logit = -1.38 - 0.095 * distance + 1.25 * angle - 0.65 * input.defensive_pressure.clamp(0.0, 1.5);
 
     match input.shot_type {
         ShotType::Header => logit -= 0.78,
@@ -42,7 +42,7 @@ pub fn compute_shot_xg(input: XgInput) -> (f32, f32, f32) {
     }
 
     if input.is_one_on_one {
-        logit += 0.58;
+        logit += 0.62;
     }
     if input.is_counter_attack {
         logit += 0.16;

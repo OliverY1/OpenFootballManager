@@ -37,6 +37,7 @@ const REALTIME_BASE = 1;
 const MENTALITIES = ['VeryDefensive', 'Defensive', 'Balanced', 'Attacking', 'VeryAttacking'];
 const DEF_LINES = ['VeryLow', 'Low', 'Standard', 'High', 'VeryHigh'];
 const PRESSINGS = ['LowBlock', 'MidBlock', 'Balanced', 'HighPress', 'Gegenpress'];
+const WIDTHS = ['Narrow', 'Standard', 'Wide'];
 const DIRECTNESS = ['Short', 'Balanced', 'Direct'];
 const TEMPOS = ['Slow', 'Standard', 'High'];
 
@@ -145,6 +146,7 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
         if (!prev) {
           audioRef.current?.ensureStarted();
           if (currSnapRef.current.tick === 0) audioRef.current?.playWhistle('short');
+          setTalkMsg('');
         }
         return !prev;
       });
@@ -220,7 +222,7 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
         if (typeof k === 'object' && k !== null) {
           if ('Goal' in k) {
             audioRef.current?.playGoalRoar();
-            setGoalBanner(ev.commentary);
+            setGoalBanner(ev.commentary.replace(/^GOAL!\s*/i, ''));
             lastGoalClipRef.current = [...ringBufferRef.current];
             setHasGoalReplay(true);
             if (goalBannerTimerRef.current !== null) window.clearTimeout(goalBannerTimerRef.current);
@@ -228,7 +230,7 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
               goalBannerTimerRef.current = null;
               setGoalBanner(null);
             }, 3400);
-            if (highlightMode !== 'full') {
+            if (highlightMode !== 'full' && speed <= 8) {
               startReplay(lastGoalClipRef.current);
             }
           } else if ('Shot' in k && !playedKick) {
@@ -248,10 +250,11 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
         }
       }
     }
-    if (!htPrompted && next.half === 2 && next.minute >= 45) {
+    const isHtPhase = next.phase === 'HalfTime';
+    if (!htPrompted && (isHtPhase || (next.half === 2 && next.minute >= 45))) {
       setHtPrompted(true);
       setIsPlaying(false);
-      setTalkMsg('Half-Time! Deliver a Half-Time Team Talk or adjust tactics before the 2nd half.');
+      setTalkMsg('Half-Time! Deliver a Half-Time Team Talk or adjust tactics before resuming the 2nd half.');
     }
     if (next.is_finished) {
       setIsPlaying(false);
@@ -894,20 +897,31 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
     );
   };
 
-  const applyLiveTactics = async (key: keyof TeamTactics['instructions'], val: string) => {
-    const prev = tactics;
-    const next: TeamTactics = { ...tactics, instructions: { ...tactics.instructions, [key]: val } };
+  const liveTacticsRef = useRef<TeamTactics>(initData.user_tactics);
+  const liveTacChainRef = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => {
+    liveTacticsRef.current = tactics;
+  }, [tactics]);
+
+  const applyLiveTactics = (key: keyof TeamTactics['instructions'], val: string) => {
+    const prev = liveTacticsRef.current;
+    const next: TeamTactics = { ...prev, instructions: { ...prev.instructions, [key]: val } };
+    liveTacticsRef.current = next;
     setTactics(next);
-    try {
-      // The engine answers with the tactics it applied, including substitutes in their slots,
-      // so later touchline changes don't send an outdated lineup.
-      const res = await rpc<{ ok: boolean; tactics?: TeamTactics }>('match_set_tactics', { tactics: next });
-      if (res.tactics) setTactics(res.tactics);
-      setTacMsg({ ok: true, text: `Touchline change: ${prettyEnum(key)} → ${prettyEnum(val)}` });
-    } catch (e: any) {
-      setTactics(prev);
-      setTacMsg({ ok: false, text: e?.message || 'Unable to apply tactical change' });
-    }
+    liveTacChainRef.current = liveTacChainRef.current.then(async () => {
+      try {
+        const res = await rpc<{ ok: boolean; tactics?: TeamTactics }>('match_set_tactics', { tactics: next });
+        if (res.tactics && liveTacticsRef.current === next) {
+          liveTacticsRef.current = res.tactics;
+          setTactics(res.tactics);
+        }
+        setTacMsg({ ok: true, text: `Touchline change: ${prettyEnum(key)} → ${prettyEnum(val)}` });
+      } catch (e: any) {
+        liveTacticsRef.current = prev;
+        setTactics(prev);
+        setTacMsg({ ok: false, text: e?.message || 'Unable to apply tactical change' });
+      }
+    });
   };
 
   const makeSub = async () => {
@@ -1031,23 +1045,26 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
             {snap.home_score} <span className="text-[#5a6374]">–</span> {snap.away_score}
           </div>
           <div className="text-xs font-mono-num font-bold text-[#5ce09e] mt-1">
-            {String(snap.minute).padStart(2, '0')}:{String(snap.second).padStart(2, '0')} •{' '}
-            {snap.is_finished
-              ? snap.penalties_home !== null &&
-                snap.penalties_home !== undefined &&
-                snap.penalties_away !== null &&
-                snap.penalties_away !== undefined
-                ? `PENS ${snap.penalties_home} – ${snap.penalties_away}`
-                : snap.went_to_extra_time
-                ? 'FULL TIME (AET)'
-                : 'FULL TIME'
-              : snap.half === 1
-              ? '1ST HALF'
-              : snap.half === 2
-              ? '2ND HALF'
-              : snap.half === 3
-              ? 'ET 1ST'
-              : 'ET 2ND'}
+            {snap.phase === 'HalfTime'
+              ? '45:00 • HALF TIME'
+              : `${String(snap.minute).padStart(2, '0')}:${String(snap.second).padStart(2, '0')} • ${
+                  snap.is_finished
+                    ? snap.penalties_home !== null &&
+                      snap.penalties_home !== undefined &&
+                      snap.penalties_away !== null &&
+                      snap.penalties_away !== undefined
+                      ? `PENS ${snap.penalties_home} – ${snap.penalties_away}`
+                      : snap.went_to_extra_time
+                      ? 'FULL TIME (AET)'
+                      : 'FULL TIME'
+                    : snap.half === 1
+                    ? '1ST HALF'
+                    : snap.half === 2
+                    ? '2ND HALF'
+                    : snap.half === 3
+                    ? 'ET 1ST'
+                    : 'ET 2ND'
+                }`}
           </div>
         </div>
 
@@ -1061,7 +1078,7 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
           const homePoss = snap.tick === 0 ? 50 : Math.round(snap.home_possession_pct);
           const awayPoss = snap.tick === 0 ? 50 : Math.round(snap.away_possession_pct);
           return (
-            <div className="hidden xl:flex flex-col w-64 gap-1.5 text-xs font-mono-num">
+            <div className="hidden lg:flex flex-col w-56 xl:w-64 gap-1.5 text-xs font-mono-num">
               <div className="flex justify-between text-[#e2e7f0] font-bold">
                 <span>{homePoss}%</span>
                 <span className="text-[#b4bcc9]">xG {snap.home_xg.toFixed(2)} – {snap.away_xg.toFixed(2)}</span>
@@ -1104,10 +1121,15 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
           <div className="flex-1 min-h-0 ofm-panel overflow-hidden relative bg-[#091911]">
             <canvas ref={canvasRef} className="w-full h-full block" />
             {isReplaying && (
-              <div className="absolute top-3 left-3 px-3 py-1 bg-[#a82428] border border-[#e36b6e] text-white font-display font-bold text-sm uppercase tracking-[0.1em] flex items-center gap-2">
+              <button
+                type="button"
+                onClick={stopReplay}
+                className="absolute top-3 left-3 px-3 py-1 bg-[#a82428] border border-[#e36b6e] text-white font-display font-bold text-sm uppercase tracking-[0.1em] flex items-center gap-2 cursor-pointer"
+                title="Click to skip slow-motion replay"
+              >
                 <span className="w-2 h-2 bg-white" />
-                REPLAY • 0.65x
-              </div>
+                REPLAY • SKIP
+              </button>
             )}
             {goalBanner && (
               <div className="absolute top-4 left-1/2 -translate-x-1/2 px-5 py-2 bg-[#0d0e11]/95 border-y-2 border-[#229963] text-white font-display text-lg font-bold uppercase tracking-[0.08em]">
@@ -1159,6 +1181,7 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
                   if (!isPlaying) {
                     audioRef.current?.ensureStarted();
                     if (snap.tick === 0) audioRef.current?.playWhistle('short');
+                    setTalkMsg('');
                   }
                   setIsPlaying((p) => !p);
                 }}
@@ -1311,13 +1334,13 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
                   return (
                     <div
                       key={`${ev.tick}-${idx}`}
-                      className={`py-2.5 px-2.5 ${
+                      className={`py-2 px-2.5 my-0.5 rounded-[2px] ${
                         isGoal
-                          ? 'bg-[#162920] border-l-3 border-l-[#24ad73] text-[#8be3b5] font-bold'
+                          ? 'bg-[#162920] border border-[#2b6347] text-[#8be3b5] font-bold'
                           : isRed
-                          ? 'bg-[#331a1c] border-l-3 border-l-[#d95355] text-[#f09294] font-bold'
+                          ? 'bg-[#331a1c] border border-[#7a2e32] text-[#f09294] font-bold'
                           : isCard
-                          ? 'bg-[#292214] border-l-3 border-l-[#e0b248] text-[#f0c766]'
+                          ? 'bg-[#292214] border border-[#6e5623] text-[#f0c766]'
                           : 'text-[#d5dce6]'
                       }`}
                     >
@@ -1372,6 +1395,7 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
                     ['mentality', 'Mentality', MENTALITIES],
                     ['defensive_line', 'Defensive Line', DEF_LINES],
                     ['pressing_intensity', 'Pressing Intensity', PRESSINGS],
+                    ['playing_width', 'Playing Width', WIDTHS],
                     ['passing_directness', 'Passing Directness', DIRECTNESS],
                     ['tempo', 'Tempo', TEMPOS],
                   ] as const

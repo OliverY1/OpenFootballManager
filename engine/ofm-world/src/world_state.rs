@@ -165,6 +165,9 @@ pub struct WorldState {
     /// Tracks the last season in which the user received an expiring-contract warning (S5).
     #[serde(default)]
     pub expiry_warning_sent_season: u32,
+    /// Tracks the matchday on which the user last switched clubs via Job Centre.
+    #[serde(default)]
+    pub last_job_switch_matchday: u32,
 }
 
 impl WorldState {
@@ -296,6 +299,7 @@ impl WorldState {
             last_press_conference_matchday: 0,
             cup_bye_clubs,
             expiry_warning_sent_season: 0,
+            last_job_switch_matchday: 0,
         }
     }
 
@@ -1082,7 +1086,9 @@ impl WorldState {
                 .get(&result.away_club_id)
                 .map(|c| c.name.clone())
                 .unwrap_or_else(|| "Opponent".to_string());
-            self.record_user_finance(
+            // Record gate receipts on the exact fixture date (never misattributing mid-week Cup gates to the next league date)
+            self.record_user_finance_on(
+                &date,
                 FinanceCategory::GateReceipts,
                 amt,
                 format!("Home gate receipts vs {}", away_name),
@@ -1404,9 +1410,22 @@ impl WorldState {
         let prev_world = NaiveDate::parse_from_str(&self.current_date, "%Y-%m-%d")
             .unwrap_or_else(|_| NaiveDate::from_ymd_opt(2026, 8, 8).unwrap());
         let cur = NaiveDate::parse_from_str(match_date, "%Y-%m-%d").unwrap_or(prev_world);
-        let step_days = if is_cup { 3 } else { 7 };
-        // Never rewind world calendar backwards when cup ties fall mid-week between league rounds
-        let candidate_next = cur + Duration::days(step_days);
+        let step_days = if is_cup { 4 } else { 7 };
+        // Never rewind world calendar backwards, and never jump past an upcoming mid-week Cup or League fixture!
+        let mut candidate_next = cur + Duration::days(step_days);
+        if let Some(earliest_upcoming) = self
+            .fixtures
+            .iter()
+            .chain(self.cup_fixtures.iter())
+            .filter(|f| f.status == FixtureStatus::Scheduled)
+            .filter_map(|f| NaiveDate::parse_from_str(&f.date, "%Y-%m-%d").ok())
+            .filter(|d| *d > cur)
+            .min()
+        {
+            if earliest_upcoming < candidate_next {
+                candidate_next = earliest_upcoming;
+            }
+        }
         let next = if candidate_next > prev_world {
             candidate_next
         } else {
@@ -1530,6 +1549,13 @@ impl WorldState {
         let mut new_training_gains: Vec<TrainingGainLog> = Vec::new();
         let day_fraction = (days_elapsed as f32 / 7.0).clamp(0.0, 2.0);
 
+        let played_today: BTreeSet<String> = self
+            .completed_matches
+            .values()
+            .filter(|m| m.date == match_date)
+            .flat_map(|m| m.stats.players.keys().cloned())
+            .collect();
+
         for player in self.players.values_mut() {
             let is_user_player = player.club_id.as_deref() == Some(self.user_club_id.as_str());
             let is_rested = is_user_player && self.rested_players.contains(&player.id);
@@ -1541,7 +1567,7 @@ impl WorldState {
                 if player.injury_days_remaining == 0 {
                     player.active_injury = None;
                 }
-            } else if !is_cup && days_elapsed >= 4 {
+            } else if !is_cup && days_elapsed >= 3 {
                 // Roll realistic training/workload injury risk using pre-recovery fatigue symmetrically
                 if let Some(club_ref) = player
                     .club_id
@@ -1564,8 +1590,16 @@ impl WorldState {
                     + if sched.team_focus == TeamTrainingFocus::Recovery { 0.09 } else { 0.0 }
             };
             player.condition = (player.condition + weekly_rec * day_fraction).min(1.0);
-            if !is_cup && days_elapsed >= 4 && !is_rested && player.injury_days_remaining == 0 {
-                player.sharpness = (player.sharpness + sched.intensity.sharpness_gain()).min(1.0);
+            if !is_cup && days_elapsed >= 3 && player.injury_days_remaining == 0 {
+                if played_today.contains(&player.id) {
+                    if !is_rested {
+                        player.sharpness = (player.sharpness + sched.intensity.sharpness_gain()).min(1.0);
+                    }
+                } else {
+                    // Unused reserves gradually lose match sharpness down toward ~60–75% without minutes
+                    let train_keep = if is_rested { 0.0 } else { sched.intensity.sharpness_gain() * 0.35 };
+                    player.sharpness = (player.sharpness - 0.032 + train_keep).clamp(0.45, 0.94);
+                }
             }
 
             if month_changed {
@@ -1644,7 +1678,62 @@ impl WorldState {
             }
         }
 
-        // Report new user injuries & keep starting XI free of newly injured players
+        // Always keep user starting XI free of newly injured or suspended players
+        {
+            let squad = self.club_squad(&self.user_club_id);
+            if let Some(tac) = self.club_tactics.get_mut(&self.user_club_id) {
+                let has_unavailable_starter = tac.slots.iter().any(|s| {
+                    s.player_id
+                        .as_deref()
+                        .and_then(|pid| squad.iter().find(|p| p.id == pid))
+                        .map(|p| !p.is_available())
+                        .unwrap_or(false)
+                });
+                if has_unavailable_starter {
+                    tac.auto_pick_lineup(&squad);
+                }
+            }
+        }
+
+        // S16: Make dressing-room unhappiness real — senior players starved of minutes request a transfer
+        if !is_cup && completed_matchday >= 8 && completed_matchday.is_multiple_of(4) {
+            let user_sq = self.club_squad(&self.user_club_id);
+            let avg_ca = if user_sq.is_empty() {
+                110.0
+            } else {
+                user_sq.iter().map(|p| p.current_ability() as f32).sum::<f32>() / user_sq.len() as f32
+            };
+            let max_mins = (completed_matchday * 90).max(90) as f32;
+            let mut transfer_req_player: Option<String> = None;
+            for p in self.players.values_mut() {
+                if p.club_id.as_deref() == Some(self.user_club_id.as_str())
+                    && !p.contract.is_loan
+                    && !p.transfer_listed
+                    && p.injury_days_remaining == 0
+                    && p.current_ability() as f32 >= avg_ca + 3.0
+                    && (p.season_stats.minutes_played as f32 / max_mins) < 0.20
+                    && p.morale < 0.48
+                {
+                    p.transfer_listed = true;
+                    p.morale = (p.morale - 0.06).max(0.20);
+                    transfer_req_player = Some(p.name.clone());
+                    break;
+                }
+            }
+            if let Some(pname) = transfer_req_player {
+                self.news.insert(
+                    0,
+                    NewsItem {
+                        date: self.current_date.clone(),
+                        headline: format!("Transfer Request: {} Wants First-Team Football", pname),
+                        body: format!(
+                            "Frustrated by limited playing time, {} has asked to be placed on the transfer list.",
+                            pname
+                        ),
+                    },
+                );
+            }
+        }
         if !new_user_injuries.is_empty() {
             for (pname, itype, days) in &new_user_injuries {
                 self.news.insert(
@@ -1781,24 +1870,34 @@ impl WorldState {
             ));
         }
 
+        let matches_played = self
+            .league_table()
+            .iter()
+            .find(|r| r.club_id == self.user_club_id)
+            .map(|r| r.played)
+            .unwrap_or(0);
         let doing_well = report.manager_support_pct >= 68;
         let (morale_delta, reaction) = match tone {
             TeamMeetingTone::Praise => {
-                if doing_well {
+                if matches_played == 0 {
+                    (0.05, "The squad appreciated your warm welcome and optimistic tone ahead of the opening matchday.")
+                } else if doing_well {
                     (0.08, "The dressing room beamed with pride — Team Leaders praised the positive atmosphere.")
                 } else {
                     (-0.02, "Several senior players felt praise was premature given recent league results.")
                 }
             }
             TeamMeetingTone::Rally => {
-                if !doing_well {
+                if matches_played == 0 {
+                    (0.06, "Your pre-season rallying speech united the dressing room behind a clear shared ambition for the campaign ahead.")
+                } else if !doing_well {
                     (0.09, "Your rallying speech struck a chord — the squad vowed to turn results around together.")
                 } else {
-                    (0.04, "The squad responded warmly and reaffirmed their commitment to the title push.")
+                    (0.04, "The squad responded warmly and reaffirmed their commitment to the campaign push.")
                 }
             }
             TeamMeetingTone::DemandStandards => {
-                if !doing_well {
+                if !doing_well && matches_played > 0 {
                     (0.07, "The players accepted the blunt feedback and looked fired up to prove a point.")
                 } else {
                     (0.03, "High-professionalism players appreciated the relentless standards, keeping complacency at bay.")
@@ -1900,6 +1999,10 @@ impl WorldState {
         }
 
         let uid = self.user_club_id.clone();
+        let user_tier = self.user_competition().tier;
+        let train_cost: i64 = if user_tier == 1 { FACILITY_UPGRADE_COST } else { 1_400_000 };
+        let youth_cost: i64 = if user_tier == 1 { 3_000_000 } else { 1_200_000 };
+        let reserve_buf: i64 = if user_tier == 1 { 1_500_000 } else { 600_000 };
         let (headline, msg, spent_amt) = match kind {
             BoardRequestKind::UpgradeTrainingFacilities => {
                 let club = self.clubs.get(&uid).ok_or("Club missing")?;
@@ -1909,9 +2012,12 @@ impl WorldState {
                 if conf.overall_score < 56 {
                     return Err("The board rejected your training upgrade request — improve board confidence first.".to_string());
                 }
-                let cost = FACILITY_UPGRADE_COST;
-                if club.finances.balance < cost + 1_500_000 {
-                    return Err("Club cash reserves are too low to safely fund a $3.50M training ground upgrade.".to_string());
+                let cost = train_cost;
+                if club.finances.balance < cost + reserve_buf {
+                    return Err(format!(
+                        "Club cash reserves are too low to safely fund a ${:.2}M training ground upgrade.",
+                        cost as f64 / 1_000_000.0
+                    ));
                 }
                 let c = self.clubs.get_mut(&uid).unwrap();
                 c.finances.balance -= cost;
@@ -1920,7 +2026,8 @@ impl WorldState {
                 (
                     "Board Approves Training Ground Expansion".to_string(),
                     format!(
-                        "The board authorized $3.50M to upgrade training facilities to level {}/20, accelerating player development.",
+                        "The board authorized ${:.2}M to upgrade training facilities to level {}/20, accelerating player development.",
+                        cost as f64 / 1_000_000.0,
                         new_lvl
                     ),
                     cost,
@@ -1934,9 +2041,12 @@ impl WorldState {
                 if conf.overall_score < 54 {
                     return Err("The board turned down the academy investment request given current confidence.".to_string());
                 }
-                let cost = 3_000_000_i64;
-                if club.finances.balance < cost + 1_500_000 {
-                    return Err("Club cash reserves are too low to fund a $3.00M youth academy upgrade.".to_string());
+                let cost = youth_cost;
+                if club.finances.balance < cost + reserve_buf {
+                    return Err(format!(
+                        "Club cash reserves are too low to fund a ${:.2}M youth academy upgrade.",
+                        cost as f64 / 1_000_000.0
+                    ));
                 }
                 let c = self.clubs.get_mut(&uid).unwrap();
                 c.finances.balance -= cost;
@@ -1945,7 +2055,8 @@ impl WorldState {
                 (
                     "Board Backs Youth Academy Investment".to_string(),
                     format!(
-                        "The board approved $3.00M to upgrade youth facilities to level {}/20, strengthening future youth intakes.",
+                        "The board approved ${:.2}M to upgrade youth facilities to level {}/20, strengthening future youth intakes.",
+                        cost as f64 / 1_000_000.0,
                         new_lvl
                     ),
                     cost,
@@ -2047,7 +2158,12 @@ impl WorldState {
                 continue;
             }
             if let Some(club) = self.clubs.get_mut(cid) {
-                let new_mgr = generate_replacement_ai_manager(club, &mut rng);
+                let mut new_mgr = generate_replacement_ai_manager(club, &mut rng);
+                new_mgr.appointed_matchday = if completed_matchday == Self::SEASON_END_VACANCY_TICK {
+                    0
+                } else {
+                    completed_matchday
+                };
                 let new_name = new_mgr.name.clone();
                 let new_form = new_mgr.preferred_formation.clone();
                 let cname = club.name.clone();
@@ -2134,7 +2250,7 @@ impl WorldState {
                         tier,
                         club_reputation: club.reputation,
                         league_position: pos,
-                        board_expectation: club.board_expectation.label().to_string(),
+                        board_expectation: club.board_expectation.label_for_tier(tier).to_string(),
                         transfer_budget: club.finances.transfer_budget,
                         opened_date: self.current_date.clone(),
                         opened_matchday: completed_matchday,
@@ -2217,7 +2333,7 @@ impl WorldState {
                     is_user,
                     is_vacant,
                     league_position: trow.position,
-                    expectation: club.board_expectation.label().to_string(),
+                    expectation: club.board_expectation.label_for_tier(comp.tier).to_string(),
                     security_score: sec,
                     security_label: sec_label.to_string(),
                     club_reputation: club.reputation,
@@ -2242,6 +2358,14 @@ impl WorldState {
         if target_club_id == self.user_club_id {
             return Err("You are already managing this club.".to_string());
         }
+        if self.last_job_switch_matchday > 0
+            && self.current_matchday < self.last_job_switch_matchday.saturating_add(4)
+        {
+            return Err(format!(
+                "You recently took charge of your current club — manage until at least Matchday {} before applying elsewhere.",
+                self.last_job_switch_matchday + 4
+            ));
+        }
         let target_club = self
             .clubs
             .get(target_club_id)
@@ -2256,7 +2380,8 @@ impl WorldState {
             .map(|s| s.security_score)
             .unwrap_or(70);
 
-        if !is_vacant && target_sec > 45 {
+        // Align strictly with "Under Pressure" (< 50%) / "Insecure" (< 38%) UI labels
+        if !is_vacant && target_sec >= 50 {
             return Err(format!(
                 "{} are satisfied with their current manager ({}% security) and are not taking applications.",
                 target_club.name, target_sec
@@ -2308,10 +2433,18 @@ impl WorldState {
                 ^ ((self.current_matchday as u64 + 17).wrapping_mul(0x517C_C1B7_2722_0A95)),
         );
         if let Some(old_club) = self.clubs.get_mut(&old_club_id) {
-            old_club.manager = generate_replacement_ai_manager(old_club, &mut rng);
+            let mut repl = generate_replacement_ai_manager(old_club, &mut rng);
+            repl.appointed_matchday = self.current_matchday;
+            old_club.manager = repl;
         }
 
         self.user_club_id = target_club_id.to_string();
+        self.last_job_switch_matchday = self.current_matchday;
+        // Carry the human manager's earned coaching rating to their new club
+        let mgr_rating = self.manager_profile.personal_coaching_rating();
+        if let Some(new_club) = self.clubs.get_mut(target_club_id) {
+            new_club.staff.head_coach_rating = new_club.staff.head_coach_rating.max(mgr_rating);
+        }
         self.job_vacancies.retain(|v| v.club_id != target_club_id);
         self.rested_players.clear();
         self.player_training_focus.clear();
@@ -2507,13 +2640,24 @@ impl WorldState {
     }
 
     pub fn record_user_finance(&mut self, category: FinanceCategory, amount: i64, description: String) {
+        let cur_date = self.current_date.clone();
+        self.record_user_finance_on(&cur_date, category, amount, description);
+    }
+
+    pub fn record_user_finance_on(
+        &mut self,
+        date: &str,
+        category: FinanceCategory,
+        amount: i64,
+        description: String,
+    ) {
         if amount == 0 {
             return;
         }
         self.financial_ledger.insert(
             0,
             FinancialTransaction {
-                date: self.current_date.clone(),
+                date: date.to_string(),
                 category,
                 amount,
                 description,
@@ -2756,7 +2900,7 @@ impl WorldState {
 
         let mut actions_taken = 0_u32;
         for buyer_id in ai_club_ids {
-            if actions_taken >= 3 {
+            if actions_taken >= 5 {
                 break;
             }
             let Some(buyer) = self.clubs.get(&buyer_id).cloned() else {
@@ -2768,7 +2912,7 @@ impl WorldState {
             };
 
             // Pick best suitable target across all other clubs & free agents
-            let mut best: Option<(f32, Player, i64)> = None;
+            let mut best: Option<(f32, Player, i64, bool)> = None;
             for cand in self.players.values() {
                 // S6: Never bid for own players or players currently on loan
                 if cand.club_id.as_deref() == Some(buyer_id.as_str()) || cand.contract.is_loan {
@@ -2779,15 +2923,21 @@ impl WorldState {
                     .as_deref()
                     .and_then(|sid| self.clubs.get(sid));
                 let seller_rep = seller_club.map(|c| c.reputation).unwrap_or(5500);
+                let try_loan = cand.loan_listed && !cand.transfer_listed && cand.club_id.is_some();
                 let fee = if cand.club_id.is_none() {
                     0
+                } else if try_loan {
+                    let mv = cand.market_value(year, seller_rep);
+                    (((mv / 12) / 25_000) * 25_000).max(50_000)
                 } else {
                     let mv = cand.market_value(year, seller_rep);
-                    // S7: Cash-strapped sellers accept closer to market value
-                    let mult = if seller_club.map(|c| c.finances.balance < 0).unwrap_or(false) {
-                        0.92
+                    // S7: Cash-strapped or transfer-listed sellers accept closer to market value
+                    let mult = if cand.transfer_listed
+                        || seller_club.map(|c| c.finances.balance < 0).unwrap_or(false)
+                    {
+                        0.95
                     } else {
-                        1.12
+                        1.08
                     };
                     ((mv as f64 * mult) / 50_000.0).round() as i64 * 50_000
                 };
@@ -2797,14 +2947,15 @@ impl WorldState {
                     } else {
                         0.0
                     };
-                    let jittered = sc + distress_bonus + rng.range_f32(-6.0, 6.0);
-                    if best.as_ref().map(|(s, _, _)| jittered > *s).unwrap_or(true) {
-                        best = Some((jittered, cand.clone(), fee));
+                    let listed_bonus = if cand.transfer_listed || try_loan { 8.5 } else { 0.0 };
+                    let jittered = sc + distress_bonus + listed_bonus + rng.range_f32(-5.0, 5.0);
+                    if best.as_ref().map(|(s, _, _, _)| jittered > *s).unwrap_or(true) {
+                        best = Some((jittered, cand.clone(), fee, try_loan));
                     }
                 }
             }
 
-            let Some((_, target, fee)) = best else {
+            let Some((_, target, fee, is_loan_deal)) = best else {
                 continue;
             };
 
@@ -2821,7 +2972,7 @@ impl WorldState {
                 let already_pending = self.incoming_bids.iter().any(|b| {
                     b.player_id == target.id && b.status == IncomingBidStatus::Pending
                 });
-                if !already_pending && fee >= 500_000 {
+                if !already_pending && (fee >= 150_000 || is_loan_deal) {
                     let next_bid_num = self
                         .incoming_bids
                         .iter()
@@ -2839,7 +2990,7 @@ impl WorldState {
                         player_position: target.position.short_label().to_string(),
                         offered_fee: fee,
                         proposed_wage,
-                        is_loan: false,
+                        is_loan: is_loan_deal,
                         status: IncomingBidStatus::Pending,
                     };
                     self.incoming_bids.insert(0, bid);
@@ -2847,15 +2998,20 @@ impl WorldState {
                         0,
                         NewsItem {
                             date: self.current_date.clone(),
-                            headline: format!(
-                                "Incoming Bid: {} bid ${:.2}M for {}",
-                                buyer.name,
-                                fee as f64 / 1_000_000.0,
-                                target.name
-                            ),
+                            headline: if is_loan_deal {
+                                format!("Incoming Loan Offer: {} want {} on loan", buyer.name, target.name)
+                            } else {
+                                format!(
+                                    "Incoming Bid: {} bid ${:.2}M for {}",
+                                    buyer.name,
+                                    fee as f64 / 1_000_000.0,
+                                    target.name
+                                )
+                            },
                             body: format!(
-                                "{} have submitted an official transfer bid of ${:.2}M for {} ({}). Review and respond in the Transfers hub.",
+                                "{} have submitted an official {} of ${:.2}M for {} ({}). Review and respond in the Transfers hub.",
                                 buyer.name,
+                                if is_loan_deal { "loan offer" } else { "transfer bid" },
                                 fee as f64 / 1_000_000.0,
                                 target.name,
                                 target.position.short_label()
@@ -2873,8 +3029,8 @@ impl WorldState {
                 player_id: target.id,
                 fee,
                 weekly_wage: proposed_wage,
-                contract_years: 3,
-                is_loan: false,
+                contract_years: if is_loan_deal { 1 } else { 3 },
+                is_loan: is_loan_deal,
             });
             if resp.accepted {
                 actions_taken += 1;
@@ -2982,14 +3138,24 @@ impl WorldState {
         let next_shirt = (1..=99).find(|n| !used_nums.contains(n)).unwrap_or(99);
 
         if let Some(p) = self.players.get_mut(&bid.player_id) {
+            if bid.is_loan {
+                p.contract.loan_original_wage = Some(p.contract.weekly_wage);
+                p.contract.loan_original_expiry = Some(p.contract.expiry_year);
+                p.contract.is_loan = true;
+                p.contract.loan_from_club_id = Some(self.user_club_id.clone());
+                p.contract.expiry_year = year + 1;
+            } else {
+                p.contract.is_loan = false;
+                p.contract.loan_from_club_id = None;
+                p.contract.loan_original_wage = None;
+                p.contract.loan_original_expiry = None;
+                p.contract.expiry_year = year + 3;
+            }
             p.club_id = Some(bid.buyer_club_id.clone());
             p.shirt_number = next_shirt;
             p.contract.weekly_wage = bid.proposed_wage;
-            p.contract.expiry_year = year + 3;
-            p.contract.is_loan = false;
-            p.contract.loan_from_club_id = None;
-            p.contract.loan_original_wage = None;
-            p.contract.loan_original_expiry = None;
+            p.transfer_listed = false;
+            p.loan_listed = false;
         }
 
         // Mark this bid accepted and auto-reject competing pending bids for the same player
@@ -3037,7 +3203,284 @@ impl WorldState {
             0,
             NewsItem {
                 date: self.current_date.clone(),
-                headline: format!("Player Sold: {}", bid.player_name),
+                headline: format!(
+                    "Player {}: {}",
+                    if bid.is_loan { "Loaned Out" } else { "Sold" },
+                    bid.player_name
+                ),
+                body: msg.clone(),
+            },
+        );
+        Ok(msg)
+    }
+
+    /// Toggles Transfer List and/or Loan List status for one of the user's contracted players.
+    pub fn set_player_transfer_status(
+        &mut self,
+        player_id: &str,
+        transfer_listed: Option<bool>,
+        loan_listed: Option<bool>,
+    ) -> Result<(bool, bool, String), String> {
+        let uid = self.user_club_id.clone();
+        let p = self.players.get_mut(player_id).ok_or("Player not found.")?;
+        if p.club_id.as_deref() != Some(uid.as_str()) {
+            return Err("You can only set transfer/loan status for your own squad players.".to_string());
+        }
+        if p.contract.is_loan {
+            return Err("Cannot list a player who is only at your club on loan.".to_string());
+        }
+        if let Some(tl) = transfer_listed {
+            if tl && !p.transfer_listed {
+                p.morale = (p.morale - 0.05).max(0.20);
+            }
+            p.transfer_listed = tl;
+        }
+        if let Some(ll) = loan_listed {
+            p.loan_listed = ll;
+        }
+        let status_label = match (p.transfer_listed, p.loan_listed) {
+            (true, true) => format!("{} is now Transfer Listed & Loan Listed.", p.name),
+            (true, false) => format!("{} has been placed on the Transfer List.", p.name),
+            (false, true) => format!("{} has been made available for Loan.", p.name),
+            (false, false) => format!("{} removed from the Transfer & Loan lists.", p.name),
+        };
+        Ok((p.transfer_listed, p.loan_listed, status_label))
+    }
+
+    /// Actively offers a user player to AI clubs, generating realistic incoming transfer or loan
+    /// bids during open transfer windows when interested clubs can afford the deal.
+    pub fn offer_player_to_clubs(&mut self, player_id: &str, for_loan: bool) -> Result<String, String> {
+        let uid = self.user_club_id.clone();
+        let user_sq = self.club_squad(&uid);
+        if user_sq.len() <= 15 {
+            return Err("You must retain at least 15 players in your first-team squad.".to_string());
+        }
+        let mut player = self
+            .players
+            .get(player_id)
+            .ok_or("Player not found.")?
+            .clone();
+        if player.club_id.as_deref() != Some(uid.as_str()) || player.contract.is_loan {
+            return Err("Only your own permanently contracted players can be offered to clubs.".to_string());
+        }
+        if player.position == ofm_core::Position::GK
+            && user_sq.iter().filter(|p| p.position == ofm_core::Position::GK).count() <= 1
+        {
+            return Err("Cannot offload your only goalkeeper.".to_string());
+        }
+
+        if let Some(pm) = self.players.get_mut(player_id) {
+            if for_loan {
+                pm.loan_listed = true;
+            } else {
+                pm.transfer_listed = true;
+            }
+            player = pm.clone();
+        }
+
+        let win = self.transfer_window();
+        if !win.is_open {
+            return Ok(format!(
+                "{} has been {} — AI sporting directors will evaluate bids when the next window opens ({}).",
+                player.name,
+                if for_loan { "loan-listed" } else { "transfer-listed" },
+                win.next_window_hint
+            ));
+        }
+
+        let already = self
+            .incoming_bids
+            .iter()
+            .any(|b| b.player_id == player.id && b.status == IncomingBidStatus::Pending);
+        if already {
+            return Ok(format!(
+                "There is already an active incoming offer for {} in your Transfers hub.",
+                player.name
+            ));
+        }
+
+        let year = self.current_year();
+        let user_rep = self.clubs.get(&uid).map(|c| c.reputation).unwrap_or(6500);
+        let mv = player.market_value(year, user_rep);
+        let asking_fee = if for_loan {
+            (((mv / 14) / 25_000) * 25_000).max(25_000)
+        } else {
+            (((mv as f64 * 0.90) / 50_000.0).round() as i64 * 50_000).max(50_000)
+        };
+        let desired_wage = if for_loan {
+            (player.contract.weekly_wage * 75 / 100).max(2_500)
+        } else {
+            player.market_wage(year).max(player.contract.weekly_wage * 90 / 100)
+        };
+
+        let mut candidates: Vec<(i64, Club)> = Vec::new();
+        for club in self.clubs.values() {
+            if club.id == uid {
+                continue;
+            }
+            let tier = self
+                .competitions
+                .iter()
+                .find(|c| c.id == club.league_id)
+                .map(|c| c.tier)
+                .unwrap_or(1);
+            let wb = self.club_weekly_wage_bill(&club.id);
+            if club.finances.transfer_budget < asking_fee
+                || wb + desired_wage > club.finances.wage_budget_weekly + 35_000
+                || (!for_loan && is_club_in_ffp_breach(club, tier, wb, None))
+            {
+                continue;
+            }
+            let sq = self.club_squad(&club.id);
+            let pos_peers: Vec<u8> = sq
+                .iter()
+                .filter(|p| p.position == player.position)
+                .map(|p| p.current_ability())
+                .collect();
+            let best_peer = pos_peers.iter().copied().max().unwrap_or(0);
+            let ca = player.current_ability();
+            let wants = pos_peers.len() <= 2 || ca + 4 >= best_peer;
+            if wants {
+                let score = (ca as i64 - best_peer as i64) * 100_000 + club.finances.transfer_budget / 20;
+                candidates.push((score, club.clone()));
+            }
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+
+        if let Some((_, buyer)) = candidates.into_iter().next() {
+            let next_bid_num = self
+                .incoming_bids
+                .iter()
+                .filter_map(|b| b.id.strip_prefix("bid_")?.parse::<usize>().ok())
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let bid = IncomingTransferBid {
+                id: format!("bid_{:04}", next_bid_num),
+                date: self.current_date.clone(),
+                buyer_club_id: buyer.id.clone(),
+                buyer_club_name: buyer.name.clone(),
+                player_id: player.id.clone(),
+                player_name: player.name.clone(),
+                player_position: player.position.short_label().to_string(),
+                offered_fee: asking_fee,
+                proposed_wage: desired_wage,
+                is_loan: for_loan,
+                status: IncomingBidStatus::Pending,
+            };
+            self.incoming_bids.insert(0, bid);
+            self.news.insert(
+                0,
+                NewsItem {
+                    date: self.current_date.clone(),
+                    headline: format!(
+                        "{} Respond with ${:.2}M {} for {}",
+                        buyer.name,
+                        asking_fee as f64 / 1_000_000.0,
+                        if for_loan { "Loan Offer" } else { "Transfer Bid" },
+                        player.name
+                    ),
+                    body: format!(
+                        "Following your intermediary approach, {} submitted an official offer for {}. Review and accept/reject in Transfers.",
+                        buyer.name, player.name
+                    ),
+                },
+            );
+            Ok(format!(
+                "{} submitted a ${:.2}M {} for {}! Review it in Transfers -> Incoming Bids.",
+                buyer.name,
+                asking_fee as f64 / 1_000_000.0,
+                if for_loan { "loan offer" } else { "bid" },
+                player.name
+            ))
+        } else {
+            Ok(format!(
+                "No clubs made an immediate offer for {} today, but they remain on the {} list for upcoming market ticks.",
+                player.name,
+                if for_loan { "loan" } else { "transfer" }
+            ))
+        }
+    }
+
+    /// Terminates a contracted user player's deal with realistic severance compensation,
+    /// releasing them into the free-agent pool while enforcing minimum squad & goalkeeper depth.
+    pub fn release_player(&mut self, player_id: &str) -> Result<String, String> {
+        let uid = self.user_club_id.clone();
+        let user_sq = self.club_squad(&uid);
+        if user_sq.len() <= 15 {
+            return Err("Cannot release — you must retain at least 15 players in your first-team squad.".to_string());
+        }
+        let player = self
+            .players
+            .get(player_id)
+            .ok_or("Player not found.")?
+            .clone();
+        if player.club_id.as_deref() != Some(uid.as_str()) {
+            return Err("Player does not belong to your club.".to_string());
+        }
+        if player.contract.is_loan {
+            return Err("Cannot terminate the contract of a loaned-in player.".to_string());
+        }
+        if player.position == ofm_core::Position::GK
+            && user_sq.iter().filter(|p| p.position == ofm_core::Position::GK).count() <= 1
+        {
+            return Err("Cannot release your only goalkeeper.".to_string());
+        }
+
+        let year = self.current_year();
+        let years_rem = player.contract.expiry_year.saturating_sub(year).clamp(1, 3) as i64;
+        let severance = (player.contract.weekly_wage * (10 + years_rem * 6)).max(20_000);
+        let cur_bal = self
+            .clubs
+            .get(&uid)
+            .map(|c| c.finances.balance)
+            .unwrap_or(0);
+        if cur_bal - severance < -4_500_000 {
+            return Err(format!(
+                "Cannot afford the ${:.2}M contract termination buyout under FFP cash limits.",
+                severance as f64 / 1_000_000.0
+            ));
+        }
+
+        if let Some(club) = self.clubs.get_mut(&uid) {
+            club.finances.balance -= severance;
+        }
+        self.record_user_finance(
+            FinanceCategory::Wages,
+            -severance,
+            format!("Contract termination buyout for {}", player.name),
+        );
+
+        if let Some(p) = self.players.get_mut(player_id) {
+            p.club_id = None;
+            p.shirt_number = 0;
+            p.transfer_listed = false;
+            p.loan_listed = false;
+            p.contract.weekly_wage = 0;
+            p.contract.expiry_year = year;
+        }
+        for b in &mut self.incoming_bids {
+            if b.player_id == player.id && b.status == IncomingBidStatus::Pending {
+                b.status = IncomingBidStatus::Rejected;
+            }
+        }
+        let refreshed_sq = self.club_squad(&uid);
+        if let Some(tac) = self.club_tactics.get_mut(&uid) {
+            if tac.slots.iter().any(|s| s.player_id.as_deref() == Some(player_id)) {
+                tac.auto_pick_lineup(&refreshed_sq);
+            }
+        }
+        let msg = format!(
+            "Released {} as a free agent (${:.2}M severance paid; ${:.1}K/wk saved).",
+            player.name,
+            severance as f64 / 1_000_000.0,
+            player.contract.weekly_wage as f64 / 1_000.0
+        );
+        self.news.insert(
+            0,
+            NewsItem {
+                date: self.current_date.clone(),
+                headline: format!("Contract Terminated: {}", player.name),
                 body: msg.clone(),
             },
         );
@@ -3821,7 +4264,12 @@ impl WorldState {
             self.record_user_finance(
                 FinanceCategory::TransferFee,
                 -req.fee,
-                format!("Transfer fee for {} from {}", player.name, from_club_name),
+                format!(
+                    "{} for {} from {}",
+                    if req.is_loan { "Loan fee" } else { "Transfer fee" },
+                    player.name,
+                    from_club_name
+                ),
             );
         }
         if let Some(sid) = &from_club_id {
@@ -3859,6 +4307,8 @@ impl WorldState {
             p.club_id = Some(buyer.id.clone());
             p.shirt_number = next_shirt;
             p.seasons_unattached = 0;
+            p.transfer_listed = false;
+            p.loan_listed = false;
             p.contract.weekly_wage = req.weekly_wage;
             p.contract.expiry_year = year + req.contract_years.clamp(1, 5);
             p.contract.is_loan = req.is_loan;
@@ -4065,6 +4515,7 @@ mod tests {
                 adaptability: 0.5,
                 tactical_knowledge: 14,
                 man_management: 14,
+                appointed_matchday: 0,
             },
         }
     }

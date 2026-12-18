@@ -2,13 +2,13 @@ use ofm_ai::run_ai_in_match_management;
 use ofm_core::{TeamSide};
 use ofm_match::{MatchEngine, TeamTalkKind};
 use ofm_persistence::{
-    create_world_from_pack, list_data_packs, list_saves, load_career, load_data_pack,
-    sanitize_slot_name, save_career, validate_data_pack,
+    create_world_from_pack, delete_save, list_data_packs, list_saves, load_career, load_data_pack,
+    rename_save, sanitize_slot_name, save_career, validate_data_pack,
 };
 use ofm_tactics::{Formation, PlayerRole, TeamTactics};
 use ofm_world::{
-    build_data_hub_report, BoardRequestKind, IndividualFocus, PressTone, TeamMeetingTone,
-    TrainingSchedule, TransferOfferRequest, WorldState,
+    build_data_hub_report, mask_player_for_fog_of_war, BoardRequestKind, IndividualFocus,
+    PressTone, TeamMeetingTone, TransferOfferRequest, WorldState,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -103,6 +103,11 @@ impl BridgeState {
                     .unwrap_or("default_world");
                 let pack_dir = self.resolve_pack_dir(pack_id)?;
                 let pack = load_data_pack(&pack_dir).map_err(|e| e.to_string())?;
+                let competitions = if pack.manifest.competitions.is_empty() {
+                    vec![pack.manifest.competition.clone()]
+                } else {
+                    pack.manifest.competitions.clone()
+                };
                 let clubs_summary: Vec<Value> = pack
                     .clubs
                     .iter()
@@ -112,6 +117,11 @@ impl BridgeState {
                             .iter()
                             .filter(|p| p.club_id.as_deref() == Some(c.id.as_str()))
                             .count();
+                        let tier = competitions
+                            .iter()
+                            .find(|comp| comp.id == c.league_id)
+                            .map(|comp| comp.tier)
+                            .unwrap_or(1);
                         json!({
                             "id": c.id,
                             "name": c.name,
@@ -124,17 +134,12 @@ impl BridgeState {
                             "reputation": c.reputation,
                             "transfer_budget": c.finances.transfer_budget,
                             "wage_budget_weekly": c.finances.wage_budget_weekly,
-                            "board_expectation": c.board_expectation.label(),
+                            "board_expectation": c.board_expectation.label_for_tier(tier),
                             "manager_name": c.manager.name,
                             "squad_count": squad_count
                         })
                     })
                     .collect();
-                let competitions = if pack.manifest.competitions.is_empty() {
-                    vec![pack.manifest.competition.clone()]
-                } else {
-                    pack.manifest.competitions.clone()
-                };
                 Ok(json!({
                     "manifest": pack.manifest,
                     "competitions": competitions,
@@ -192,10 +197,18 @@ impl BridgeState {
 
             "save_career" => {
                 let world = self.world.as_ref().ok_or("No active career")?;
-                let slot = params
-                    .get("slot_name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("autosave");
+                let slot = if let Some(raw) = params.get("slot_name").and_then(|v| v.as_str()) {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err("Save slot name cannot be empty.".to_string());
+                    }
+                    if trimmed.chars().count() > 40 {
+                        return Err("Save slot name must be 40 characters or fewer.".to_string());
+                    }
+                    trimmed
+                } else {
+                    "autosave"
+                };
                 let canonical = sanitize_slot_name(slot);
                 let path = save_career(&self.saves_dir, &canonical, world).map_err(|e| e.to_string())?;
                 Ok(json!({
@@ -203,6 +216,31 @@ impl BridgeState {
                     "slot_name": canonical,
                     "path": path.to_string_lossy()
                 }))
+            }
+
+            "delete_save" => {
+                let slot = params
+                    .get("slot_name")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing slot_name")?;
+                delete_save(&self.saves_dir, slot).map_err(|e| e.to_string())?;
+                let saves = list_saves(&self.saves_dir).map_err(|e| e.to_string())?;
+                Ok(json!({ "deleted": true, "saves": saves }))
+            }
+
+            "rename_save" => {
+                let old_slot = params
+                    .get("old_slot_name")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing old_slot_name")?;
+                let new_slot = params
+                    .get("new_slot_name")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing new_slot_name")?;
+                let canonical =
+                    rename_save(&self.saves_dir, old_slot, new_slot).map_err(|e| e.to_string())?;
+                let saves = list_saves(&self.saves_dir).map_err(|e| e.to_string())?;
+                Ok(json!({ "renamed": true, "slot_name": canonical, "saves": saves }))
             }
 
             "load_career" => {
@@ -232,13 +270,19 @@ impl BridgeState {
                     .and_then(|v| v.as_str())
                     .unwrap_or(&world.user_club_id);
                 let club = world.clubs.get(cid).ok_or("Club not found")?;
+                let tier = world
+                    .all_competitions()
+                    .into_iter()
+                    .find(|c| c.id == club.league_id)
+                    .map(|c| c.tier)
+                    .unwrap_or(1);
                 let wage_bill = world.club_weekly_wage_bill(cid);
                 let squad_size = world.club_squad(cid).len();
                 Ok(json!({
                     "club": club,
                     "weekly_wage_bill": wage_bill,
                     "squad_size": squad_size,
-                    "board_expectation_label": club.board_expectation.label()
+                    "board_expectation_label": club.board_expectation.label_for_tier(tier)
                 }))
             }
 
@@ -249,19 +293,23 @@ impl BridgeState {
                     .and_then(|v| v.as_str())
                     .unwrap_or(&world.user_club_id);
                 let club = world.clubs.get(cid).ok_or("Club not found")?;
+                let is_own_club = cid == world.user_club_id;
                 let year = world.current_year();
-                let scout_skill = world
-                    .clubs
-                    .get(&world.user_club_id)
-                    .map(|c| c.staff.chief_scout)
-                    .unwrap_or(12);
+                let tier = world
+                    .all_competitions()
+                    .into_iter()
+                    .find(|c| c.id == club.league_id)
+                    .map(|c| c.tier)
+                    .unwrap_or(1);
                 let squad: Vec<Value> = world
                     .club_squad(cid)
                     .into_iter()
                     .map(|p| {
-                        let ca = p.current_ability();
+                        let knowledge = world.player_scout_knowledge(&p.id);
+                        let is_fully_scouted = is_own_club || knowledge >= 0.999;
+                        let eff_skill = world.effective_scout_skill_for(&p.id);
                         let val = p.market_value(year, club.reputation);
-                        let est = p.scout_estimate(scout_skill);
+                        let est = p.scout_estimate(eff_skill);
                         json!({
                             "id": p.id,
                             "name": p.name,
@@ -269,8 +317,9 @@ impl BridgeState {
                             "position": p.position.short_label(),
                             "age": p.age_in_year(year),
                             "nationality": p.nationality,
-                            "current_ability": ca,
+                            "current_ability": if is_fully_scouted { json!(p.current_ability()) } else { Value::Null },
                             "scout_estimate": est,
+                            "knowledge_pct": (knowledge * 100.0).round() as u32,
                             "condition": p.condition,
                             "morale": p.morale,
                             "weekly_wage": p.contract.weekly_wage,
@@ -281,10 +330,25 @@ impl BridgeState {
                             "assists": p.season_stats.assists,
                             "avg_rating": p.season_stats.average_rating(),
                             "injured_days": p.injury_days_remaining,
+                            "suspended_matches": p.suspended_matches,
+                            "transfer_listed": p.transfer_listed,
+                            "loan_listed": p.loan_listed,
+                            "is_loan": p.contract.is_loan,
                         })
                     })
                     .collect();
-                Ok(json!({ "club_name": club.name, "players": squad }))
+                Ok(json!({
+                    "club_id": club.id,
+                    "club_name": club.name,
+                    "is_own_club": is_own_club,
+                    "league_name": world.competition_name(&club.league_id),
+                    "manager_name": if is_own_club { world.manager_profile.name.clone() } else { club.manager.name.clone() },
+                    "stadium_name": club.stadium_name,
+                    "stadium_capacity": club.stadium_capacity,
+                    "reputation": club.reputation,
+                    "board_expectation_label": club.board_expectation.label_for_tier(tier),
+                    "players": squad
+                }))
             }
 
             "get_player_profile" => {
@@ -295,6 +359,19 @@ impl BridgeState {
                     .ok_or("Missing player_id")?;
                 let p = world.players.get(pid).ok_or("Player not found")?;
                 let year = world.current_year();
+                let is_user_player = p.club_id.as_deref() == Some(world.user_club_id.as_str());
+                let knowledge = world.player_scout_knowledge(&p.id);
+                let is_fully_scouted = is_user_player || knowledge >= 0.999;
+                let chief_scout = world
+                    .clubs
+                    .get(&world.user_club_id)
+                    .map(|c| c.staff.chief_scout)
+                    .unwrap_or(12);
+                let (masked_player, attribute_ranges) = if is_fully_scouted {
+                    (p.clone(), std::collections::BTreeMap::new())
+                } else {
+                    mask_player_for_fog_of_war(p, chief_scout, knowledge)
+                };
                 let club_rep = p
                     .club_id
                     .as_deref()
@@ -314,15 +391,22 @@ impl BridgeState {
                 } else {
                     p.market_value(year, club_rep)
                 };
+                let years_rem = p.contract.expiry_year.saturating_sub(year).clamp(1, 3) as i64;
+                let severance_estimate =
+                    (p.contract.weekly_wage * (10 + years_rem * 6)).max(20_000);
                 Ok(json!({
-                    "player": p,
+                    "player": masked_player,
                     "club_name": club_name,
                     "age": p.age_in_year(year),
-                    "current_ability": p.current_ability(),
+                    "current_ability": if is_fully_scouted { json!(p.current_ability()) } else { Value::Null },
+                    "attribute_ranges": attribute_ranges,
+                    "is_fully_scouted": is_fully_scouted,
+                    "knowledge_pct": (knowledge * 100.0).round() as u32,
                     "market_value": market_value,
+                    "severance_estimate": severance_estimate,
                     "scout_estimate": p.scout_estimate(eff_skill),
                     "scout_report": scout_report,
-                    "is_user_player": p.club_id.as_deref() == Some(world.user_club_id.as_str())
+                    "is_user_player": is_user_player
                 }))
             }
 
@@ -581,9 +665,42 @@ impl BridgeState {
                     .get("query")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
+                    .trim()
                     .to_lowercase();
                 let pos_filter = params.get("position").and_then(|v| v.as_str()).unwrap_or("ALL");
-                let free_only = params.get("free_agents_only").and_then(|v| v.as_bool()).unwrap_or(false);
+                let free_only = params
+                    .get("free_agents_only")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let league_filter = params
+                    .get("league_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ALL");
+                let max_value = params.get("max_value").and_then(|v| v.as_i64()).filter(|&v| v > 0);
+                let max_age = params.get("max_age").and_then(|v| v.as_u64()).filter(|&v| v > 0);
+                let listed_only = params
+                    .get("listed_only")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let sort_by = params
+                    .get("sort_by")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ca");
+                let sort_asc = params
+                    .get("sort_dir")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.eq_ignore_ascii_case("asc"))
+                    .unwrap_or(false);
+                let page_size = params
+                    .get("page_size")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(50)
+                    .clamp(10, 200) as usize;
+                let req_page = params
+                    .get("page")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1)
+                    .max(1) as usize;
 
                 let year = world.current_year();
                 let user_club = world.clubs.get(&world.user_club_id).ok_or("User club missing")?;
@@ -593,57 +710,142 @@ impl BridgeState {
                     .values()
                     .filter(|p| p.club_id.as_deref() != Some(world.user_club_id.as_str()))
                     .filter(|p| !free_only || p.club_id.is_none())
+                    .filter(|p| {
+                        if league_filter == "ALL" {
+                            true
+                        } else if league_filter == "FREE" {
+                            p.club_id.is_none()
+                        } else {
+                            p.club_id
+                                .as_deref()
+                                .and_then(|cid| world.clubs.get(cid))
+                                .map(|c| c.league_id == league_filter)
+                                .unwrap_or(false)
+                        }
+                    })
                     .filter(|p| pos_filter == "ALL" || p.position.short_label() == pos_filter)
-                    .filter(|p| query.is_empty() || p.name.to_lowercase().contains(&query))
-                    .map(|p| {
-                        let (cname, rep) = p
+                    .filter(|p| !listed_only || p.transfer_listed || p.loan_listed || p.club_id.is_none())
+                    .filter_map(|p| {
+                        let age = p.age_in_year(year);
+                        if let Some(ma) = max_age {
+                            if (age as u64) > ma {
+                                return None;
+                            }
+                        }
+                        let (cname, rep, league_id) = p
                             .club_id
                             .as_deref()
                             .and_then(|cid| world.clubs.get(cid))
-                            .map(|c| (c.name.clone(), c.reputation))
-                            .unwrap_or_else(|| ("Free Agent".to_string(), 5500));
+                            .map(|c| (c.name.clone(), c.reputation, c.league_id.clone()))
+                            .unwrap_or_else(|| ("Free Agent".to_string(), 5500, "FREE".to_string()));
+                        if !query.is_empty()
+                            && !p.name.to_lowercase().contains(&query)
+                            && !cname.to_lowercase().contains(&query)
+                            && !p.nationality.to_lowercase().contains(&query)
+                        {
+                            return None;
+                        }
+                        let val = if p.club_id.is_none() {
+                            0
+                        } else {
+                            p.market_value(year, rep)
+                        };
+                        if let Some(mv) = max_value {
+                            if val > mv {
+                                return None;
+                            }
+                        }
                         let report = world.scout_report_for_player(&p.id);
                         let est = report
                             .as_ref()
                             .map(|r| r.estimate.clone())
                             .unwrap_or_else(|| p.scout_estimate(user_club.staff.chief_scout));
                         let knowledge_pct = report.as_ref().map(|r| r.knowledge_pct).unwrap_or(30);
-                        let grade = report.as_ref().map(|r| r.grade.clone()).unwrap_or_else(|| "B".to_string());
+                        let grade = report
+                            .as_ref()
+                            .map(|r| r.grade.clone())
+                            .unwrap_or_else(|| "B".to_string());
                         let strengths = report.as_ref().map(|r| r.strengths.clone()).unwrap_or_default();
                         let weaknesses = report.as_ref().map(|r| r.weaknesses.clone()).unwrap_or_default();
-                        let val = if p.club_id.is_none() {
-                            0
-                        } else {
-                            p.market_value(year, rep)
-                        };
-                        json!({
+                        // Sort strictly by scouted midpoint (never leaking raw hidden CA!)
+                        let sort_ca = (est.ability_low as u64 + est.ability_high as u64) / 2;
+                        let sort_pa = (est.potential_low as u64 + est.potential_high as u64) / 2;
+                        Some(json!({
                             "id": p.id,
                             "name": p.name,
                             "position": p.position.short_label(),
-                            "age": p.age_in_year(year),
+                            "age": age,
                             "nationality": p.nationality,
+                            "club_id": p.club_id,
                             "club_name": cname,
+                            "league_id": league_id,
                             "is_free_agent": p.club_id.is_none(),
+                            "transfer_listed": p.transfer_listed,
+                            "loan_listed": p.loan_listed,
                             "market_value": val,
                             "weekly_wage": p.contract.weekly_wage,
                             "expiry_year": p.contract.expiry_year,
                             "scout_estimate": est,
+                            "exact_ca": if knowledge_pct >= 100 { json!(p.current_ability()) } else { Value::Null },
                             "knowledge_pct": knowledge_pct,
                             "scout_grade": grade,
                             "scout_strengths": strengths,
                             "scout_weaknesses": weaknesses,
-                            "sort_ca": p.current_ability()
-                        })
+                            "sort_ca": sort_ca,
+                            "sort_pa": sort_pa
+                        }))
                     })
                     .collect();
 
                 targets.sort_by(|a, b| {
-                    b["sort_ca"]
-                        .as_u64()
-                        .unwrap_or(0)
-                        .cmp(&a["sort_ca"].as_u64().unwrap_or(0))
+                    let ord = match sort_by {
+                        "pa" => a["sort_pa"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .cmp(&b["sort_pa"].as_u64().unwrap_or(0)),
+                        "value" => a["market_value"]
+                            .as_i64()
+                            .unwrap_or(0)
+                            .cmp(&b["market_value"].as_i64().unwrap_or(0)),
+                        "wage" => a["weekly_wage"]
+                            .as_i64()
+                            .unwrap_or(0)
+                            .cmp(&b["weekly_wage"].as_i64().unwrap_or(0)),
+                        "age" => a["age"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .cmp(&b["age"].as_u64().unwrap_or(0)),
+                        "knowledge" => a["knowledge_pct"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .cmp(&b["knowledge_pct"].as_u64().unwrap_or(0)),
+                        "name" => a["name"]
+                            .as_str()
+                            .unwrap_or("")
+                            .cmp(b["name"].as_str().unwrap_or("")),
+                        _ => a["sort_ca"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .cmp(&b["sort_ca"].as_u64().unwrap_or(0)),
+                    };
+                    let directed = if sort_asc { ord } else { ord.reverse() };
+                    directed.then_with(|| {
+                        a["id"]
+                            .as_str()
+                            .unwrap_or("")
+                            .cmp(b["id"].as_str().unwrap_or(""))
+                    })
                 });
-                targets.truncate(60);
+
+                let total_matching = targets.len();
+                let total_pages = total_matching.div_ceil(page_size).max(1);
+                let page = req_page.min(total_pages);
+                let start = (page - 1) * page_size;
+                let page_items: Vec<Value> = targets
+                    .into_iter()
+                    .skip(start)
+                    .take(page_size)
+                    .collect();
 
                 Ok(json!({
                     "transfer_budget": user_club.finances.transfer_budget,
@@ -652,8 +854,62 @@ impl BridgeState {
                     "transfer_window": world.transfer_window(),
                     "incoming_bids": world.incoming_bids,
                     "scouting_assignments": world.scouting_assignments,
-                    "players": targets,
+                    "competitions": world.all_competitions(),
+                    "total_matching": total_matching,
+                    "page": page,
+                    "page_size": page_size,
+                    "total_pages": total_pages,
+                    "players": page_items,
                     "recent_transfers": world.transfers
+                }))
+            }
+
+            "set_player_transfer_status" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let pid = params
+                    .get("player_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing player_id")?;
+                let tl = params.get("transfer_listed").and_then(|v| v.as_bool());
+                let ll = params.get("loan_listed").and_then(|v| v.as_bool());
+                let (transfer_listed, loan_listed, message) =
+                    world.set_player_transfer_status(pid, tl, ll)?;
+                Ok(json!({
+                    "transfer_listed": transfer_listed,
+                    "loan_listed": loan_listed,
+                    "message": message
+                }))
+            }
+
+            "offer_player_to_clubs" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let pid = params
+                    .get("player_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing player_id")?;
+                let for_loan = params
+                    .get("for_loan")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let message = world.offer_player_to_clubs(pid, for_loan)?;
+                Ok(json!({
+                    "message": message,
+                    "incoming_bids": world.incoming_bids,
+                    "dashboard": self.get_dashboard()?
+                }))
+            }
+
+            "release_player" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let pid = params
+                    .get("player_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing player_id")?;
+                let message = world.release_player(pid)?;
+                Ok(json!({
+                    "released": true,
+                    "message": message,
+                    "dashboard": self.get_dashboard()?
                 }))
             }
 
@@ -765,8 +1021,14 @@ impl BridgeState {
 
             "set_training_schedule" => {
                 let world = self.world.as_mut().ok_or("No active career")?;
-                let sched: TrainingSchedule =
-                    serde_json::from_value(params).map_err(|e| e.to_string())?;
+                let mut sched = world.training_schedule.clone();
+                if let Some(tf) = params.get("team_focus") {
+                    sched.team_focus = serde_json::from_value(tf.clone()).map_err(|e| e.to_string())?;
+                }
+                if let Some(inten) = params.get("intensity") {
+                    sched.intensity =
+                        serde_json::from_value(inten.clone()).map_err(|e| e.to_string())?;
+                }
                 world.set_training_schedule(sched.clone());
                 Ok(json!({
                     "schedule": sched,
@@ -1088,12 +1350,16 @@ impl BridgeState {
                 let world = self.world.as_mut().ok_or("No active career")?;
                 world.ensure_manager_profile_initialized();
                 let club = world.clubs.get(&world.user_club_id).ok_or("User club missing")?;
+                let tier = world.user_competition().tier;
+                let training_upgrade_cost: i64 = if tier >= 2 { 1_400_000 } else { 3_500_000 };
+                let youth_upgrade_cost: i64 = if tier >= 2 { 1_200_000 } else { 3_000_000 };
                 let board_conf = world.user_board_confidence();
                 let next_badge = world.manager_profile.coaching_badge.next();
                 Ok(json!({
                     "manager": world.manager_profile,
                     "win_rate_pct": world.manager_profile.win_rate_pct(),
                     "badge_label": world.manager_profile.coaching_badge.label(),
+                    "personal_coaching_rating": world.manager_profile.personal_coaching_rating(),
                     "next_badge_label": next_badge.map(|b| b.label()),
                     "next_badge_cost": next_badge.map(|b| b.course_cost()),
                     "tactical_identity": world.user_tactical_identity(),
@@ -1105,6 +1371,8 @@ impl BridgeState {
                         "balance": club.finances.balance,
                         "transfer_budget": club.finances.transfer_budget,
                         "head_coach_rating": club.staff.head_coach_rating,
+                        "training_upgrade_cost": training_upgrade_cost,
+                        "youth_upgrade_cost": youth_upgrade_cost,
                     },
                     "season_history": world.season_history
                 }))
@@ -1435,7 +1703,7 @@ impl BridgeState {
                 "transfer_budget": user_club.finances.transfer_budget,
                 "wage_budget_weekly": user_club.finances.wage_budget_weekly,
                 "weekly_wage_bill": world.club_weekly_wage_bill(&user_club.id),
-                "board_expectation": user_club.board_expectation.label(),
+                "board_expectation": user_club.board_expectation.label_for_tier(user_comp.tier),
             },
             "squad_pulse": {
                 "avg_morale_pct": avg_morale_pct,

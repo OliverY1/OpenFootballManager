@@ -338,6 +338,58 @@ pub fn list_saves(saves_dir: &Path) -> Result<Vec<SaveSlotInfo>, SaveError> {
     Ok(out)
 }
 
+/// Deletes a save slot `.db` file along with any WAL/SHM and `.bak1`–`.bak3` backup files.
+pub fn delete_save(saves_dir: &Path, slot_name: &str) -> Result<(), SaveError> {
+    let db_path = resolve_existing_slot_path(saves_dir, slot_name).ok_or(SaveError::Corrupted)?;
+    fs::remove_file(&db_path)?;
+    for suffix in ["-wal", "-shm", ".bak1", ".bak2", ".bak3"] {
+        let extra = PathBuf::from(format!("{}{}", db_path.display(), suffix));
+        if extra.exists() {
+            let _ = fs::remove_file(extra);
+        }
+    }
+    Ok(())
+}
+
+/// Renames an existing save slot to a sanitized destination name (refusing to overwrite an existing slot).
+pub fn rename_save(saves_dir: &Path, old_slot: &str, new_slot_raw: &str) -> Result<String, SaveError> {
+    let trimmed = new_slot_raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 40 {
+        return Err(SaveError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Save name must be between 1 and 40 characters.",
+        )));
+    }
+    let src_path = resolve_existing_slot_path(saves_dir, old_slot).ok_or(SaveError::Corrupted)?;
+    let new_slot = sanitize_slot_name(trimmed);
+    let dst_path = save_slot_path(saves_dir, &new_slot);
+    if dst_path == src_path {
+        return Ok(new_slot);
+    }
+    if dst_path.exists() {
+        return Err(SaveError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("A save named '{new_slot}' already exists."),
+        )));
+    }
+    checkpoint_wal(&src_path);
+    fs::rename(&src_path, &dst_path)?;
+    for suffix in ["-wal", "-shm"] {
+        let extra = PathBuf::from(format!("{}{}", src_path.display(), suffix));
+        if extra.exists() {
+            let _ = fs::remove_file(extra);
+        }
+    }
+    if let Ok(conn) = Connection::open(&dst_path) {
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO save_meta (key, value) VALUES ('slot_name', ?1)",
+            params![new_slot],
+        );
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+    Ok(new_slot)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

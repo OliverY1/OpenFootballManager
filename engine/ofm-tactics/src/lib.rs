@@ -151,20 +151,37 @@ impl TeamTactics {
             used_ids.push(backup_gk.id.clone());
         }
 
-        let mut remaining: Vec<&Player> = available
-            .into_iter()
-            .filter(|p| !used_ids.contains(&p.id))
+        let mut remaining_outfield: Vec<&Player> = available
+            .iter()
+            .copied()
+            .filter(|p| !used_ids.contains(&p.id) && p.position != Position::GK)
             .collect();
-        remaining.sort_by(|a, b| {
+        let sort_bench = |a: &&Player, b: &&Player| {
             let sa = (a.current_ability() as f32) * (0.6 + 0.4 * a.condition);
             let sb = (b.current_ability() as f32) * (0.6 + 0.4 * b.condition);
             sb.partial_cmp(&sa)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.id.cmp(&b.id))
-        });
+        };
+        remaining_outfield.sort_by(sort_bench);
 
-        for p in remaining.into_iter().take(7 - self.substitutes.len()) {
+        for p in remaining_outfield
+            .into_iter()
+            .take(7_usize.saturating_sub(self.substitutes.len()))
+        {
             self.substitutes.push(p.id.clone());
+            used_ids.push(p.id.clone());
+        }
+
+        if self.substitutes.len() < 7 {
+            let mut extra_gks: Vec<&Player> = available
+                .into_iter()
+                .filter(|p| !used_ids.contains(&p.id))
+                .collect();
+            extra_gks.sort_by(sort_bench);
+            for p in extra_gks.into_iter().take(7 - self.substitutes.len()) {
+                self.substitutes.push(p.id.clone());
+            }
         }
     }
 }

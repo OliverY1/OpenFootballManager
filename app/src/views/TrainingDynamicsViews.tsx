@@ -66,18 +66,27 @@ export const TrainingMedicalView: React.FC<{
     loadAll();
   }, []);
 
-  const updateSchedule = async (team_focus: TeamTrainingFocus, intensity: TrainingIntensity) => {
-    try {
-      const res = await rpc<{ schedule: TrainingData['schedule']; reports: PlayerMedicalReport[] }>(
-        'set_training_schedule',
-        { team_focus, intensity }
-      );
-      setTraining((prev) => (prev ? { ...prev, schedule: res.schedule } : prev));
-      setMedical((prev) => (prev ? { ...prev, reports: res.reports } : prev));
-      onToast(`Training updated: ${team_focus} (${intensity === 'DoubleIntensity' ? 'Double' : intensity})`);
-    } catch (e: any) {
-      onToast(e?.message || 'Failed to update schedule');
-    }
+  const scheduleChainRef = React.useRef<Promise<void>>(Promise.resolve());
+
+  const updateSchedulePatch = (patch: Partial<TrainingData['schedule']>) => {
+    setTraining((prev) => (prev ? { ...prev, schedule: { ...prev.schedule, ...patch } } : prev));
+    scheduleChainRef.current = scheduleChainRef.current.then(async () => {
+      try {
+        const res = await rpc<{ schedule: TrainingData['schedule']; reports: PlayerMedicalReport[] }>(
+          'set_training_schedule',
+          patch
+        );
+        setTraining((prev) => (prev ? { ...prev, schedule: res.schedule } : prev));
+        setMedical((prev) => (prev ? { ...prev, reports: res.reports } : prev));
+        onToast(
+          `Training updated: ${res.schedule.team_focus} (${
+            res.schedule.intensity === 'DoubleIntensity' ? 'Double' : res.schedule.intensity
+          })`
+        );
+      } catch (e: any) {
+        onToast(e?.message || 'Failed to update schedule');
+      }
+    });
   };
 
   const updatePlayerFocus = async (playerId: string, focus: IndividualFocus) => {
@@ -202,7 +211,7 @@ export const TrainingMedicalView: React.FC<{
                     <button
                       key={f.id}
                       type="button"
-                      onClick={() => updateSchedule(f.id, training.schedule.intensity)}
+                      onClick={() => updateSchedulePatch({ team_focus: f.id })}
                       className={`py-2 px-2 text-xs font-bold border rounded-[3px] cursor-pointer transition-colors ${
                         active
                           ? 'bg-[#252c3a] border-[#5ba0de] text-white'
@@ -228,7 +237,7 @@ export const TrainingMedicalView: React.FC<{
                     <button
                       key={int.id}
                       type="button"
-                      onClick={() => updateSchedule(training.schedule.team_focus, int.id)}
+                      onClick={() => updateSchedulePatch({ intensity: int.id })}
                       className={`py-2 px-1.5 text-xs font-bold border rounded-[3px] cursor-pointer transition-colors ${
                         active
                           ? int.id === 'DoubleIntensity'
@@ -442,6 +451,11 @@ export const TrainingMedicalView: React.FC<{
                           }`}
                         >
                           {r.risk_level.toUpperCase()} ({r.injury_risk_pct}%)
+                        </span>
+                      )}
+                      {(r.suspended_matches ?? 0) > 0 && (
+                        <span className="ml-1.5 px-2 py-0.5 bg-[#2c2414] border border-[#7a6028] text-[#f0c766] text-xs font-bold rounded-[2px]">
+                          SUS {r.suspended_matches}m
                         </span>
                       )}
                     </td>
