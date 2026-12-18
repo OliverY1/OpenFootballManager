@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - The engine process no longer opens a console window on Windows (`windowsHide`).
 - `electron-builder` no longer tries to publish on its own when run in CI (`--publish never`).
+- **Google Drive sign-in**: Google requires the Client Secret for Desktop App OAuth clients, so the setup form now requires it (it was marked optional, causing `client_secret is missing.`). A missing or rejected Client ID/Secret now reopens the setup form instead of failing on every sign-in attempt.
 
 ## [1.0.0] - 2026-12-18
 

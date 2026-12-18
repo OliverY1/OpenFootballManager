@@ -29,6 +29,12 @@ const GoogleMark: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' })
   </svg>
 );
 
+/** Strips the internal NEED_OAUTH_CLIENT_ID: marker from a sign-in error. */
+function oauthSetupMessage(msg: string): string {
+  const text = msg.replace(/^.*?NEED_OAUTH_CLIENT_ID:\s*/, '').trim();
+  return text.startsWith('Enter your Google Desktop OAuth Client ID') ? '' : text;
+}
+
 export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
   status,
   onStatusChange,
@@ -64,6 +70,7 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
       const msg = String(e?.message || 'Google sign-in failed');
       if (msg.includes('NEED_OAUTH_CLIENT_ID')) {
         setShowOAuthSetup(true);
+        setErr(oauthSetupMessage(msg));
       } else {
         setErr(msg);
       }
@@ -84,7 +91,13 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
       const next = await window.ofmCloud!.connect();
       onStatusChange(next);
     } catch (e: any) {
-      setErr(e?.message || 'Unable to sign in with Google');
+      const msg = String(e?.message || 'Unable to sign in with Google');
+      if (msg.includes('NEED_OAUTH_CLIENT_ID')) {
+        setShowOAuthSetup(true);
+        setErr(oauthSetupMessage(msg));
+      } else {
+        setErr(msg);
+      }
     } finally {
       setBusy(false);
       setSigningIn(false);
@@ -210,8 +223,8 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
           </div>
           <p className="text-[11px] text-[#9aa3b2] leading-relaxed">
             Open-source builds do not ship a private Google API key. Enable <strong>Google Drive API</strong> in Google
-            Cloud Console, create a <strong>Desktop App</strong> OAuth Client ID, paste it below, and sign in with one
-            click:
+            Cloud Console, create a <strong>Desktop App</strong> OAuth client, paste its <strong>Client ID</strong> and{' '}
+            <strong>Client Secret</strong> below, and sign in with one click:
           </p>
           <input
             type="text"
@@ -224,7 +237,7 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
             type="password"
             value={clientSecret}
             onChange={(e) => setClientSecret(e.target.value)}
-            placeholder="Client Secret (optional — if Google Cloud provided one)"
+            placeholder="Paste Client Secret (GOCSPX-…)"
             className="ofm-input w-full font-mono-num text-xs"
           />
           <div className="flex items-center justify-end gap-2 pt-0.5">
@@ -233,7 +246,7 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
             </button>
             <button
               type="button"
-              disabled={busy || !clientId.trim()}
+              disabled={busy || !clientId.trim() || !clientSecret.trim()}
               onClick={handleSaveAndSignIn}
               className="ofm-btn-primary py-1.5 px-3 text-[11px]"
             >

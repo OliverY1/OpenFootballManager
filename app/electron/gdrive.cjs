@@ -179,6 +179,12 @@ function saveConfig(savesDir, { clientId, clientSecret }) {
   if (!cleanId.includes('.apps.googleusercontent.com')) {
     throw new Error('Client ID should end with .apps.googleusercontent.com (Desktop App OAuth client).');
   }
+  if (!cleanSecret) {
+    // Google requires the secret for Desktop App clients, even with PKCE.
+    throw new Error(
+      'Client Secret is required. Copy it from your Desktop App OAuth client in Google Cloud Console (APIs & Services → Credentials).'
+    );
+  }
   const existing = readJsonSafe(configPath(savesDir)) || {};
   writeJsonSecure(configPath(savesDir), {
     ...existing,
@@ -224,6 +230,11 @@ async function connect(savesDir, openExternalFn, onFocusWindowFn) {
   if (!cfg.clientId) {
     throw new Error(
       'NEED_OAUTH_CLIENT_ID: Enter your Google Desktop OAuth Client ID once to enable 1-click browser sign-in, or select a synced Google Drive folder.'
+    );
+  }
+  if (!cfg.clientSecret) {
+    throw new Error(
+      'NEED_OAUTH_CLIENT_ID: Google also needs the Client Secret of your Desktop App OAuth client. Paste the Client ID and Client Secret below.'
     );
   }
 
@@ -336,6 +347,11 @@ async function connect(savesDir, openExternalFn, onFocusWindowFn) {
   });
   const tokenJson = await tokenRes.json();
   if (!tokenRes.ok || !tokenJson.access_token) {
+    if (tokenJson.error === 'invalid_client' || /client_secret/i.test(tokenJson.error_description || '')) {
+      throw new Error(
+        'NEED_OAUTH_CLIENT_ID: Google rejected the Client ID / Client Secret pair. Check both values from your Desktop App OAuth client and paste them again.'
+      );
+    }
     throw new Error(tokenJson.error_description || tokenJson.error || 'OAuth token exchange failed.');
   }
 
