@@ -95,7 +95,11 @@ export interface CloudStatus {
   email: string | null;
   displayName: string | null;
   folderPath: string | null;
+  /** A linked synced folder that can't be found right now. */
+  folderUnavailable: string | null;
   detectedFolder: string | null;
+  /** Where the Google OAuth client comes from: bundled with the build, pasted by the player, or env vars. */
+  clientSource: 'bundled' | 'custom' | 'env' | null;
   clientIdHint: string;
   authInProgress?: boolean;
 }
@@ -122,7 +126,8 @@ export interface OfmCloudApi {
   disconnect: () => Promise<CloudStatus>;
   chooseFolder: () => Promise<{ cancelled: boolean; status: CloudStatus }>;
   useDetectedFolder: (folderPath: string) => Promise<CloudStatus>;
-  openCloudConsole: () => Promise<void>;
+  clearConfig: () => Promise<CloudStatus>;
+  openCloudConsole: (page?: 'credentials' | 'drive-api' | 'audience') => Promise<void>;
   uploadSave: (payload: {
     slotName: string;
     meta: {
@@ -133,7 +138,15 @@ export interface OfmCloudApi {
     };
   }) => Promise<{ fileId: string; slot_name: string; name: string; modified_time: string; size: number }>;
   listSaves: () => Promise<CloudSaveSlot[]>;
-  downloadSave: (payload: { fileId: string; slotName: string }) => Promise<{ slot_name: string; path: string }>;
+  downloadSave: (payload: {
+    fileId: string;
+    slotName: string;
+    cloudModified?: string;
+    overwrite?: boolean;
+  }) => Promise<
+    | { conflict: false; slot_name: string; path: string }
+    | { conflict: true; slot_name: string; local_modified: string; cloud_modified: string }
+  >;
 }
 
 declare global {

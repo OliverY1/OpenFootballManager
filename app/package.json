@@ -13,9 +13,9 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "desktop": "vite build && electron .",
-    "dist:linux": "npm run build && electron-builder --linux AppImage --publish never",
-    "dist:mac": "npm run build && electron-builder --mac --publish never",
-    "dist:win": "npm run build && electron-builder --win --publish never"
+    "dist:linux": "node scripts/write-gdrive-client.cjs && npm run build && electron-builder --linux AppImage --publish never",
+    "dist:mac": "node scripts/write-gdrive-client.cjs && npm run build && electron-builder --mac --publish never",
+    "dist:win": "node scripts/write-gdrive-client.cjs && npm run build && electron-builder --win --publish never"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

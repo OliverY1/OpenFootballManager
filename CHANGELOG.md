@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - The engine process no longer opens a console window on Windows (`windowsHide`).
 - `electron-builder` no longer tries to publish on its own when run in CI (`--publish never`).
+- **Google Drive save setup overhaul** (`app/electron/gdrive.cjs`, `GoogleDriveConnectCard.tsx`):
+  - Optional built-in Google key for release builds (`OFM_GDRIVE_CLIENT_ID`/`OFM_GDRIVE_CLIENT_SECRET` repository secrets), so players can just click **Sign in with Google**. Players can still use their own key, change it, or remove it.
+  - Step-by-step setup with direct links to the Drive API, test users and Credentials pages in Google Cloud Console.
+  - Expired or revoked sign-ins (Google ends them after 7 days in Testing mode) now sign the player out with an explanation, instead of staying "Signed in" while every save fails.
+  - Sign-in now catches an unticked Drive permission, a disabled Drive API and "Access blocked" (test users) with clear messages. Errors no longer show Electron's `Error invoking remote method` prefix.
+  - Uploads use resumable uploads, so saves over 5 MB work. A failed check for an existing Drive copy no longer creates a duplicate, and a failed upload says the career was still saved locally.
+  - Loading a Drive save that is older than the local save asks before replacing it. Replaced saves go through the normal `.bak1`–`.bak3` rotation, and stale `-wal`/`-shm` files are removed.
+  - Drive listing errors show in the Saved Careers panel instead of looking like "no saves". Listing handles more than 100 files and shows one entry per save. A missing Google Drive for desktop folder is reported.
 - **Google Drive sign-in**: Google requires the Client Secret for Desktop App OAuth clients, so the setup form now requires it (it was marked optional, causing `client_secret is missing.`). A missing or rejected Client ID/Secret now reopens the setup form instead of failing on every sign-in attempt.
 
 ## [1.0.0] - 2026-12-18

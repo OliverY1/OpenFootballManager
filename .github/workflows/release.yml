@@ -33,6 +33,11 @@ concurrency:
 
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  # Optional: a Desktop app Google OAuth client bundled into the builds so
+  # players get one-click "Sign in with Google". Set these as repository
+  # secrets; without them players enter their own Google key in the app.
+  OFM_GDRIVE_CLIENT_ID: ${{ secrets.OFM_GDRIVE_CLIENT_ID }}
+  OFM_GDRIVE_CLIENT_SECRET: ${{ secrets.OFM_GDRIVE_CLIENT_SECRET }}
 
 jobs:
   macos:

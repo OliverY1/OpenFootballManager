@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Play, FolderOpen, RefreshCw, Database, HardDrive, Cloud, Settings, User } from 'lucide-react';
 import { BRIDGE_PORT, rpc, formatMoney } from '../api';
 import type { CloudSaveSlot, CloudStatus, ClubSummary, CompetitionInfo, DashboardData, SaveSlot, UserPrefs } from '../types';
+import { cloudErrorMessage, isSignedOutError } from '../cloudErrors';
 import { ClubCrest } from '../components/ClubCrest';
 import { GoogleDriveConnectCard } from '../components/GoogleDriveConnectCard';
 
@@ -42,6 +43,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const [saveSource, setSaveSource] = useState<'local' | 'gdrive'>(prefs.defaultSaveStorage);
   const [cloudSaves, setCloudSaves] = useState<CloudSaveSlot[]>([]);
   const [cloudLoading, setCloudLoading] = useState<boolean>(false);
+  const [cloudError, setCloudError] = useState<string>('');
   const [selectedClub, setSelectedClub] = useState<string>('');
   const [seed, setSeed] = useState<string>('20260808');
   const [engineVersion, setEngineVersion] = useState<string>('');
@@ -84,9 +86,6 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           .getStatus()
           .then((st) => {
             onCloudStatusChange(st);
-            if (st.connected) {
-              window.ofmCloud?.listSaves().then(setCloudSaves).catch(() => {});
-            }
           })
           .catch(() => {});
       }
@@ -107,11 +106,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
   useEffect(() => {
     if (cloudStatus?.connected && window.ofmCloud) {
-      window.ofmCloud.listSaves().then(setCloudSaves).catch(() => {});
+      fetchCloudSaves();
     } else {
+      // Keep any error: it explains why the connection was dropped.
       setCloudSaves([]);
     }
-  }, [cloudStatus?.connected, cloudStatus?.mode, cloudStatus?.folderPath]);
+  }, [cloudStatus?.connected, cloudStatus?.mode, cloudStatus?.folderPath, cloudStatus?.email]);
 
   const handleStart = async () => {
     if (!selectedClub || launching) return;
@@ -148,24 +148,41 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     }
   };
 
-  const refreshCloudSaves = async () => {
+  /** Lists Drive saves; problems show inside the Google Drive panel instead of disappearing. */
+  const fetchCloudSaves = async () => {
     if (!window.ofmCloud) return;
     setCloudLoading(true);
-    setError('');
+    setCloudError('');
     try {
-      const st = await window.ofmCloud.getStatus();
-      onCloudStatusChange(st);
-      if (st.connected) {
-        const list = await window.ofmCloud.listSaves();
-        setCloudSaves(list);
-      } else {
-        setCloudSaves([]);
+      setCloudSaves(await window.ofmCloud.listSaves());
+    } catch (e) {
+      setCloudSaves([]);
+      setCloudError(cloudErrorMessage(e, 'Could not list your Google Drive saves.'));
+      if (isSignedOutError(e)) {
+        try {
+          onCloudStatusChange(await window.ofmCloud.getStatus());
+        } catch {
+          // keep the current status
+        }
       }
-    } catch (e: any) {
-      setError(e?.message || 'Failed to fetch Google Drive saves');
     } finally {
       setCloudLoading(false);
     }
+  };
+
+  const refreshCloudSaves = async () => {
+    if (!window.ofmCloud) return;
+    try {
+      const st = await window.ofmCloud.getStatus();
+      onCloudStatusChange(st);
+      if (!st.connected) {
+        setCloudSaves([]);
+        return;
+      }
+    } catch {
+      // fall through and try listing anyway
+    }
+    await fetchCloudSaves();
   };
 
   const handleDisconnectDrive = async () => {
@@ -173,18 +190,50 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     const st = await window.ofmCloud.disconnect();
     onCloudStatusChange(st);
     setCloudSaves([]);
+    setCloudError('');
   };
 
   const handleLoadCloudSave = async (cs: CloudSaveSlot) => {
     if (!window.ofmCloud || launching) return;
     setLaunching(true);
     setError('');
+    setCloudError('');
     try {
-      const dl = await window.ofmCloud.downloadSave({ fileId: cs.id, slotName: cs.slot_name });
+      let dl = await window.ofmCloud.downloadSave({
+        fileId: cs.id,
+        slotName: cs.slot_name,
+        cloudModified: cs.modified_time,
+      });
+      if (dl.conflict) {
+        const fmt = (iso: string) => new Date(iso).toLocaleString();
+        const replace = window.confirm(
+          `Your local save "${dl.slot_name}" is newer than the Google Drive copy.\n\n` +
+            `This computer: ${fmt(dl.local_modified)}\nGoogle Drive: ${fmt(dl.cloud_modified)}\n\n` +
+            'Load the older Google Drive copy anyway? Your local save is kept as a backup (.bak1).\n\n' +
+            'Choose Cancel to keep playing your local save (Local tab).'
+        );
+        if (!replace) {
+          setLaunching(false);
+          return;
+        }
+        dl = await window.ofmCloud.downloadSave({
+          fileId: cs.id,
+          slotName: cs.slot_name,
+          cloudModified: cs.modified_time,
+          overwrite: true,
+        });
+      }
       const dash = await rpc<DashboardData>('load_career', { slot_name: dl.slot_name });
       onEnterCareer(dash);
-    } catch (e: any) {
-      setError(e?.message || 'Failed to download and load Google Drive save');
+    } catch (e) {
+      setCloudError(cloudErrorMessage(e, 'Could not download and load this Google Drive save.'));
+      if (isSignedOutError(e)) {
+        try {
+          onCloudStatusChange(await window.ofmCloud.getStatus());
+        } catch {
+          // keep the current status
+        }
+      }
       setLaunching(false);
     }
   };
@@ -567,12 +616,17 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   to connect Google Drive.
                 </div>
               ) : !cloudStatus?.connected ? (
-                <div className="p-3">
+                <div className="p-3 space-y-2">
+                  {cloudError && (
+                    <div className="p-2.5 bg-[#291517] border border-[#61272b] rounded-[3px] text-[#f0a5a8] text-xs leading-relaxed">
+                      {cloudError}
+                    </div>
+                  )}
                   <GoogleDriveConnectCard
                     status={cloudStatus}
                     onStatusChange={(next) => {
                       onCloudStatusChange(next);
-                      if (next.connected) refreshCloudSaves();
+                      if (next.connected) setCloudError('');
                     }}
                     compact
                   />
@@ -603,7 +657,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       </button>
                     </div>
                   </div>
-                  {cloudSaves.length === 0 ? (
+                  {cloudError ? (
+                    <div className="m-3 p-2.5 bg-[#291517] border border-[#61272b] rounded-[3px] text-[#f0a5a8] text-xs leading-relaxed">
+                      {cloudError}
+                    </div>
+                  ) : cloudSaves.length === 0 ? (
                     <div className="flex-1 flex items-center justify-center px-6 text-center text-xs text-[#848d9e]">
                       No cloud saves in your Google Drive <span className="font-mono-num mx-1">OpenFootballManager/</span>{' '}
                       folder yet.

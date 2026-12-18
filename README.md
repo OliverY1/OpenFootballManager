@@ -143,8 +143,15 @@ The Electron desktop app automatically spawns and supervises the compiled Rust `
 ### Optional: Enable Google Drive Cloud Saves
 
 On first launch (or anytime via **Settings**), select **Google Drive** and choose either:
-- **Synced Google Drive Folder** *(zero setup)*: Click **Use Detected Drive** or **Choose Folder...** to point at your Google Drive for Desktop / GNOME Online Accounts folder.
-- **Sign in with Google (Browser OAuth 2.0 PKCE)**: Set `OFM_GDRIVE_CLIENT_ID=<your-id>.apps.googleusercontent.com` (from a free **Desktop App** OAuth Client in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) with **Google Drive API** enabled), or click **Sign in with Google** in-app to paste it once and open Google Sign-In directly in your browser (`drive.file` scope only; tokens stored locally in `saves/.gdrive_auth.json` with `0600` permissions, gitignored).
+- **Google Drive for desktop folder** *(no Google Cloud setup)*: Click **Use Detected Drive** or **Choose Folder...** to point at your Google Drive for desktop or GNOME Online Accounts folder.
+- **Sign in with Google** (browser sign-in, `drive.file` scope only, so the game can only see files it created):
+  - If the build includes a Google key (see below), just click **Sign in with Google**.
+  - Otherwise the game walks you through creating your own free key: turn on the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com), add your Google account as a **Test user** under [Google Auth Platform → Audience](https://console.cloud.google.com/auth/audience), create an OAuth client of type **Desktop app** under [Credentials](https://console.cloud.google.com/apis/credentials), and paste its **Client ID and Client Secret** (both are required).
+  - While your Google Cloud app is in **Testing**, Google ends sign-ins after 7 days and the game asks you to sign in again. Set the publishing status to **In production** to avoid that.
+
+Sign-in tokens are stored locally in `saves/.gdrive_auth.json` with `0600` permissions. Loading a Drive save that is older than your local save of the same name asks before replacing it, and keeps the local copy as `.bak1`.
+
+**Bundling a Google key into release builds:** create a Desktop app OAuth client in your own Google Cloud project (Drive API on, consent screen **In production**), then set the repository secrets `OFM_GDRIVE_CLIENT_ID` and `OFM_GDRIVE_CLIENT_SECRET`. The release workflow writes them into the app at build time (`app/scripts/write-gdrive-client.cjs`); for local builds, export the same environment variables before `npm run dist:*`. Players can still switch to their own key in the app.
 
 ### 3. Run Tests, E2E & Calibration Validation
 

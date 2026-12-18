@@ -20,6 +20,7 @@ saves/
 .gdrive_config.json
 .gdrive_auth.json
 .ofm_prefs.json
+app/electron/gdrive-client.json
 
 # Python caches & virtualenvs
 __pycache__/

@@ -215,8 +215,14 @@ if (!gotSingleLock) {
       return { cancelled: false, status: gdrive.setFolderPath(savesDir, res.filePaths[0]) };
     });
     ipcMain.handle('ofm-cloud:use-folder', (_ev, folderPath) => gdrive.setFolderPath(savesDir, folderPath));
-    ipcMain.handle('ofm-cloud:open-console', () =>
-      shell.openExternal('https://console.cloud.google.com/apis/credentials')
+    ipcMain.handle('ofm-cloud:clear-config', () => gdrive.clearConfig(savesDir));
+    const consolePages = {
+      credentials: 'https://console.cloud.google.com/apis/credentials',
+      'drive-api': 'https://console.cloud.google.com/apis/library/drive.googleapis.com',
+      audience: 'https://console.cloud.google.com/auth/audience',
+    };
+    ipcMain.handle('ofm-cloud:open-console', (_ev, page) =>
+      shell.openExternal(consolePages[page] || consolePages.credentials)
     );
     ipcMain.handle('ofm-cloud:upload-save', (_ev, payload) => gdrive.uploadSave(savesDir, payload || {}));
     ipcMain.handle('ofm-cloud:list-saves', () => gdrive.listSaves(savesDir));

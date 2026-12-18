@@ -37,6 +37,7 @@ import type {
 } from './types';
 import { ClubCrest } from './components/ClubCrest';
 import { GoogleDriveConnectCard } from './components/GoogleDriveConnectCard';
+import { cloudErrorMessage, isSignedOutError } from './cloudErrors';
 import { PreferencesDialog } from './components/PreferencesDialog';
 import { FirstTimeSetupView } from './views/FirstTimeSetupView';
 import { StartScreen } from './views/StartScreen';
@@ -386,15 +387,25 @@ export default function App() {
         if (!window.ofmCloud) {
           throw new Error('Google Drive sync is available in the Electron desktop app.');
         }
-        await window.ofmCloud.uploadSave({
-          slotName: slot,
-          meta: {
-            user_club_name: dashboard.user_club.name,
-            season: dashboard.season,
-            current_matchday: dashboard.current_matchday,
-            current_date: dashboard.current_date,
-          },
-        });
+        try {
+          await window.ofmCloud.uploadSave({
+            slotName: slot,
+            meta: {
+              user_club_name: dashboard.user_club.name,
+              season: dashboard.season,
+              current_matchday: dashboard.current_matchday,
+              current_date: dashboard.current_date,
+            },
+          });
+        } catch (uploadErr) {
+          if (isSignedOutError(uploadErr)) refreshCloudStatus();
+          setSaveModalError(
+            `Your career was saved on this computer, but the Google Drive upload failed: ${cloudErrorMessage(
+              uploadErr
+            )}`
+          );
+          return;
+        }
         setShowSaveModal(false);
         showToast(`Saved locally & synced ${slot}.db to Google Drive`);
       } else {

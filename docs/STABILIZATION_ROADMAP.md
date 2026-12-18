@@ -83,9 +83,9 @@ Prerequisite for v1.0.1 (bridge items), v1.1 and v1.2: a Rust toolchain (`rustup
 
 ### Already done or ready
 
-**P10. Google Drive save overhaul.** Done in the working tree, not yet committed.
+**P10. Google Drive save overhaul.** Done and committed.
 - Covers the required Client Secret, expired logins, resumable uploads, conflict protection on load, readable errors, and an optional built-in Google key for release builds.
-- To ship: commit, add the `OFM_GDRIVE_CLIENT_ID` / `OFM_GDRIVE_CLIENT_SECRET` repository secrets if wanted, and release.
+- To ship: add the `OFM_GDRIVE_CLIENT_ID` / `OFM_GDRIVE_CLIENT_SECRET` repository secrets if wanted, and release.
 
 **P11. CI fails on every push.** Code. Size: S.
 - The validation step needs `numpy`. Add `actions/setup-python` and `pip install numpy` to `.github/workflows/ci.yml`.

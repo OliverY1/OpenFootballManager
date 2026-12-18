@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { CheckCircle2, ExternalLink, FolderOpen, Loader2, LogOut, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ExternalLink, FolderOpen, Loader2, LogOut, X } from 'lucide-react';
 import type { CloudStatus } from '../types';
+import { cloudErrorMessage, isSignedOutError, needsClientSetup } from '../cloudErrors';
 
 interface GoogleDriveConnectCardProps {
   status: CloudStatus | null;
@@ -29,11 +30,18 @@ const GoogleMark: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' })
   </svg>
 );
 
-/** Strips the internal NEED_OAUTH_CLIENT_ID: marker from a sign-in error. */
-function oauthSetupMessage(msg: string): string {
-  const text = msg.replace(/^.*?NEED_OAUTH_CLIENT_ID:\s*/, '').trim();
-  return text.startsWith('Enter your Google Desktop OAuth Client ID') ? '' : text;
-}
+type ConsolePage = 'credentials' | 'drive-api' | 'audience';
+
+const ConsoleLink: React.FC<{ page: ConsolePage; children: React.ReactNode }> = ({ page, children }) => (
+  <button
+    type="button"
+    onClick={() => window.ofmCloud?.openCloudConsole(page)}
+    className="text-[#6baee8] hover:underline inline-flex items-center gap-1 cursor-pointer"
+  >
+    {children}
+    <ExternalLink className="w-3 h-3" />
+  </button>
+);
 
 export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
   status,
@@ -55,6 +63,38 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
       </div>
     );
   }
+  const cloud = window.ofmCloud;
+  const usesOwnKey = status?.clientSource === 'custom' || status?.clientSource === 'env';
+
+  const refreshStatus = async () => {
+    try {
+      onStatusChange(await cloud.getStatus());
+    } catch {
+      // keep the current status
+    }
+  };
+
+  const handleError = async (e: unknown, fallback: string) => {
+    if (needsClientSetup(e)) setShowOAuthSetup(true);
+    if (isSignedOutError(e)) await refreshStatus();
+    setErr(cloudErrorMessage(e, fallback));
+  };
+
+  const runSignIn = async () => {
+    setSigningIn(true);
+    try {
+      onStatusChange(await cloud.connect());
+      setShowOAuthSetup(false);
+      setErr('');
+    } catch (e) {
+      // Cancelling is not an error worth showing.
+      if (!cloudErrorMessage(e).includes('sign-in cancelled.')) {
+        await handleError(e, 'Google sign-in failed.');
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
 
   const handleBrowserSignIn = async () => {
     setErr('');
@@ -62,50 +102,41 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
       setShowOAuthSetup(true);
       return;
     }
-    setSigningIn(true);
-    try {
-      const next = await window.ofmCloud!.connect();
-      onStatusChange(next);
-    } catch (e: any) {
-      const msg = String(e?.message || 'Google sign-in failed');
-      if (msg.includes('NEED_OAUTH_CLIENT_ID')) {
-        setShowOAuthSetup(true);
-        setErr(oauthSetupMessage(msg));
-      } else {
-        setErr(msg);
-      }
-    } finally {
-      setSigningIn(false);
-    }
+    await runSignIn();
   };
 
   const handleSaveAndSignIn = async () => {
     setErr('');
     setBusy(true);
     try {
-      const saved = await window.ofmCloud!.saveConfig({ clientId, clientSecret });
-      onStatusChange(saved);
-      setShowOAuthSetup(false);
+      onStatusChange(await cloud.saveConfig({ clientId, clientSecret }));
+    } catch (e) {
+      await handleError(e, 'Could not save your Google key.');
       setBusy(false);
-      setSigningIn(true);
-      const next = await window.ofmCloud!.connect();
-      onStatusChange(next);
-    } catch (e: any) {
-      const msg = String(e?.message || 'Unable to sign in with Google');
-      if (msg.includes('NEED_OAUTH_CLIENT_ID')) {
-        setShowOAuthSetup(true);
-        setErr(oauthSetupMessage(msg));
-      } else {
-        setErr(msg);
-      }
+      return;
+    }
+    setBusy(false);
+    setClientSecret('');
+    await runSignIn();
+  };
+
+  const handleClearKey = async () => {
+    setErr('');
+    setBusy(true);
+    try {
+      onStatusChange(await cloud.clearConfig());
+      setClientId('');
+      setClientSecret('');
+      setShowOAuthSetup(false);
+    } catch (e) {
+      await handleError(e, 'Could not remove your Google key.');
     } finally {
       setBusy(false);
-      setSigningIn(false);
     }
   };
 
   const handleCancelSignIn = async () => {
-    await window.ofmCloud!.cancelConnect();
+    await cloud.cancelConnect();
     setSigningIn(false);
   };
 
@@ -113,12 +144,10 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
     setErr('');
     setBusy(true);
     try {
-      const res = await window.ofmCloud!.chooseFolder();
-      if (!res.cancelled) {
-        onStatusChange(res.status);
-      }
-    } catch (e: any) {
-      setErr(e?.message || 'Could not select folder');
+      const res = await cloud.chooseFolder();
+      if (!res.cancelled) onStatusChange(res.status);
+    } catch (e) {
+      await handleError(e, 'Could not select folder.');
     } finally {
       setBusy(false);
     }
@@ -129,10 +158,9 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
     setErr('');
     setBusy(true);
     try {
-      const next = await window.ofmCloud!.useDetectedFolder(status.detectedFolder);
-      onStatusChange(next);
-    } catch (e: any) {
-      setErr(e?.message || 'Could not use detected Drive folder');
+      onStatusChange(await cloud.useDetectedFolder(status.detectedFolder));
+    } catch (e) {
+      await handleError(e, 'Could not use the detected Google Drive folder.');
     } finally {
       setBusy(false);
     }
@@ -142,8 +170,9 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
     setErr('');
     setBusy(true);
     try {
-      const next = await window.ofmCloud!.disconnect();
-      onStatusChange(next);
+      onStatusChange(await cloud.disconnect());
+    } catch (e) {
+      await handleError(e, 'Could not disconnect Google Drive.');
     } finally {
       setBusy(false);
     }
@@ -158,7 +187,7 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
             <div className="font-bold text-white">
               {status.mode === 'oauth' ? 'Signed in to Google Drive' : 'Google Drive Folder Linked'}
             </div>
-            <div className="text-[11px] text-[#9ec7b3] truncate font-mono-num">
+            <div className="text-[11px] text-[#9ec7b3] truncate font-mono-num" title={status.folderPath || undefined}>
               {status.mode === 'oauth' ? status.email || 'Google Account Active' : status.folderPath}
             </div>
           </div>
@@ -178,17 +207,36 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
 
   return (
     <div className={`bg-[#101319] border border-[#262b36] rounded-[4px] space-y-2.5 text-xs ${compact ? 'p-3' : 'p-3.5'}`}>
+      {status?.folderUnavailable && (
+        <div className="p-2 bg-[#221d12] border border-[#5c4a1f] rounded-[3px] text-[11px] text-[#e7c879] flex gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
+          <span>
+            Your linked Google Drive folder isn't available right now (
+            <span className="font-mono-num break-all">{status.folderUnavailable}</span>). Start Google Drive for
+            desktop, or choose a different folder below.
+          </span>
+        </div>
+      )}
+
       {/* Primary Action: Sign in with Google in Browser */}
       {signingIn ? (
-        <div className="p-2.5 bg-[#161c26] border border-[#3a4b63] rounded-[4px] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-[#c5d6ec]">
-            <Loader2 className="w-4 h-4 animate-spin text-[#6baee8] shrink-0" />
-            <span>Complete Google sign-in in your browser...</span>
+        <div className="p-2.5 bg-[#161c26] border border-[#3a4b63] rounded-[4px] space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-[#c5d6ec]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#6baee8] shrink-0" />
+              <span>Finish signing in to Google in your browser...</span>
+            </div>
+            <button type="button" onClick={handleCancelSignIn} className="ofm-btn py-1 px-2.5 text-[11px] shrink-0">
+              <X className="w-3 h-3" />
+              Cancel
+            </button>
           </div>
-          <button type="button" onClick={handleCancelSignIn} className="ofm-btn py-1 px-2.5 text-[11px] shrink-0">
-            <X className="w-3 h-3" />
-            Cancel
-          </button>
+          {usesOwnKey && (
+            <p className="text-[11px] text-[#8d96a6] leading-relaxed">
+              If Google shows <strong>"Access blocked"</strong>, add your Google account as a test user in{' '}
+              <ConsoleLink page="audience">Google Auth Platform → Audience</ConsoleLink>, then cancel and try again.
+            </p>
+          )}
         </div>
       ) : (
         <button
@@ -206,59 +254,101 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
         </button>
       )}
 
-      {/* Guided 1-time Desktop OAuth setup if this open-source build has no bundled Client ID */}
+      {/* One-time setup of the player's own Google Cloud OAuth client */}
       {showOAuthSetup && !signingIn && (
-        <div className="p-3 bg-[#141821] border border-[#2f394a] rounded-[4px] space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#e0b248]">
-              One-Time Browser Sign-In Key
-            </span>
-            <button
-              type="button"
-              onClick={() => window.ofmCloud!.openCloudConsole()}
-              className="text-[11px] text-[#6baee8] hover:underline inline-flex items-center gap-1 cursor-pointer"
-            >
-              Get Free Google Client ID <ExternalLink className="w-3 h-3" />
-            </button>
+        <div className="p-3 bg-[#141821] border border-[#2f394a] rounded-[4px] space-y-2.5">
+          <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#e0b248]">
+            {status?.clientSource === 'custom' ? 'Change Your Google Key' : 'One-Time Google Setup (about 5 minutes)'}
           </div>
           <p className="text-[11px] text-[#9aa3b2] leading-relaxed">
-            Open-source builds do not ship a private Google API key. Enable <strong>Google Drive API</strong> in Google
-            Cloud Console, create a <strong>Desktop App</strong> OAuth client, paste its <strong>Client ID</strong> and{' '}
-            <strong>Client Secret</strong> below, and sign in with one click:
+            {status?.clientSource === 'bundled'
+              ? 'Use your own free Google Cloud key instead of the built-in one:'
+              : 'This build has no built-in Google key, so sign-in uses your own free Google Cloud key:'}
           </p>
+          <ol className="list-decimal pl-4 space-y-1 text-[11px] text-[#b4bcc9] leading-relaxed">
+            <li>
+              Turn on the <ConsoleLink page="drive-api">Google Drive API</ConsoleLink> (create a project if asked).
+            </li>
+            <li>
+              In <ConsoleLink page="audience">Google Auth Platform → Audience</ConsoleLink>, add your Google account
+              under <strong>Test users</strong>.
+            </li>
+            <li>
+              In <ConsoleLink page="credentials">Credentials</ConsoleLink>, create an <strong>OAuth client ID</strong>{' '}
+              with application type <strong>Desktop app</strong>.
+            </li>
+            <li>
+              Paste its <strong>Client ID</strong> and <strong>Client Secret</strong> here:
+            </li>
+          </ol>
           <input
             type="text"
             value={clientId}
             onChange={(e) => setClientId(e.target.value)}
-            placeholder="Paste Desktop Client ID (xxxx.apps.googleusercontent.com)"
+            placeholder={
+              status?.clientSource === 'custom' && status.clientIdHint
+                ? `Current: ${status.clientIdHint}`
+                : 'Client ID (xxxx.apps.googleusercontent.com)'
+            }
+            spellCheck={false}
             className="ofm-input w-full font-mono-num text-xs"
           />
           <input
             type="password"
             value={clientSecret}
             onChange={(e) => setClientSecret(e.target.value)}
-            placeholder="Paste Client Secret (GOCSPX-…)"
+            placeholder="Client Secret (GOCSPX-…)"
+            spellCheck={false}
             className="ofm-input w-full font-mono-num text-xs"
           />
-          <div className="flex items-center justify-end gap-2 pt-0.5">
-            <button type="button" onClick={() => setShowOAuthSetup(false)} className="ofm-btn py-1 px-2.5 text-[11px]">
-              Close
-            </button>
-            <button
-              type="button"
-              disabled={busy || !clientId.trim() || !clientSecret.trim()}
-              onClick={handleSaveAndSignIn}
-              className="ofm-btn-primary py-1.5 px-3 text-[11px]"
-            >
-              Save &amp; Open Google Sign-In
-            </button>
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <div>
+              {status?.clientSource === 'custom' && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleClearKey}
+                  className="text-[11px] text-[#e38688] hover:underline cursor-pointer"
+                >
+                  Remove my key
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => setShowOAuthSetup(false)} className="ofm-btn py-1 px-2.5 text-[11px]">
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={busy || !clientId.trim() || !clientSecret.trim()}
+                onClick={handleSaveAndSignIn}
+                className="ofm-btn-primary py-1.5 px-3 text-[11px]"
+              >
+                Save &amp; Sign In
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Zero-setup alternative: Google Drive Desktop / Synced OS Folder */}
+      {!showOAuthSetup && !signingIn && status?.clientSource && status.clientSource !== 'env' && (
+        <div className="text-right">
+          <button
+            type="button"
+            onClick={() => {
+              setErr('');
+              setShowOAuthSetup(true);
+            }}
+            className="text-[11px] text-[#848d9e] hover:text-white hover:underline cursor-pointer"
+          >
+            {status.clientSource === 'custom' ? 'Change Google key' : 'Use my own Google Cloud key'}
+          </button>
+        </div>
+      )}
+
+      {/* Zero-setup alternative: Google Drive for desktop / synced OS folder */}
       <div className="pt-2 border-t border-[#1e232e] flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[11px] text-[#848d9e]">Or sync via Google Drive folder:</span>
+        <span className="text-[11px] text-[#848d9e]">Or use a Google Drive for desktop folder:</span>
         <div className="flex items-center gap-1.5">
           {status?.detectedFolder && (
             <button
@@ -285,7 +375,9 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
       </div>
 
       {err && (
-        <div className="p-2 bg-[#291517] border border-[#61272b] rounded-[3px] text-[#f0a5a8] text-[11px]">{err}</div>
+        <div className="p-2 bg-[#291517] border border-[#61272b] rounded-[3px] text-[#f0a5a8] text-[11px] leading-relaxed">
+          {err}
+        </div>
       )}
     </div>
   );

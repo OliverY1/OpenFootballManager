@@ -239,7 +239,14 @@ export const FirstTimeSetupView: React.FC<FirstTimeSetupViewProps> = ({
               </div>
 
               {storage === 'gdrive' && (
-                <GoogleDriveConnectCard status={cloudStatus} onStatusChange={onCloudStatusChange} />
+                <>
+                  <GoogleDriveConnectCard status={cloudStatus} onStatusChange={onCloudStatusChange} />
+                  {!cloudStatus?.connected && (
+                    <p className="text-[11px] text-[#7c8594] leading-relaxed">
+                      You can also connect later in Settings. Until you do, careers are saved on this computer only.
+                    </p>
+                  )}
+                </>
               )}
             </section>
           </div>

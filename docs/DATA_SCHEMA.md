@@ -57,7 +57,8 @@ Each career save is a self-contained SQLite database stored in `saves/<slot>.db`
 
 When the player chooses **Google Drive** as their save destination:
 - The engine writes and WAL-checkpoints `saves/<slot>.db` locally first.
-- Electron uploads the binary `.db` file via Google Drive API v3 (`multipart/related`) into a dedicated `OpenFootballManager/` folder in the user's Google Drive using the privacy-minimal `https://www.googleapis.com/auth/drive.file` scope (OAuth 2.0 PKCE).
-- Club name, season, matchday, and date are stored in Drive `appProperties` for instant Start Screen listing without downloading every database.
-- Downloading a Drive save validates the `SQLite format 3` header, backs up any existing local `<slot>.db` to `.bak1`, writes atomically, and loads via `ofm-bridge`.
-- Credentials (`saves/.gdrive_config.json`, `saves/.gdrive_auth.json`) are stored locally with `0600` permissions inside the gitignored `saves/` directory.
+- Electron uploads the binary `.db` file via Google Drive API v3 resumable uploads (any size) into a dedicated `OpenFootballManager/` folder in the user's Google Drive using the privacy-minimal `https://www.googleapis.com/auth/drive.file` scope (OAuth 2.0 PKCE with a Desktop app client ID and secret). An existing Drive copy of the slot is updated in place.
+- Club name, season, matchday, date and the local save time (`saved_at`) are stored in Drive `appProperties` for instant Start Screen listing without downloading every database.
+- Downloading a Drive save first compares times: if the local `<slot>.db` is newer, the player is asked before it is replaced. It then validates the `SQLite format 3` header, rotates local backups (`.bak1` → `.bak2` → `.bak3`), deletes stale `-wal`/`-shm` files, writes atomically, and loads via `ofm-bridge`.
+- The OAuth client comes from `OFM_GDRIVE_CLIENT_ID`/`OFM_GDRIVE_CLIENT_SECRET`, then a key the player pasted (`saves/.gdrive_config.json`), then the client bundled at build time (`app/electron/gdrive-client.json`, gitignored).
+- Tokens (`saves/.gdrive_auth.json`) record which client issued them and are discarded when they expire, are revoked, or the client changes. Credentials are stored with `0600` permissions inside the gitignored `saves/` directory.
