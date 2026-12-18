@@ -1,0 +1,172 @@
+name: Release
+
+# Builds the desktop apps and attaches them to the GitHub Release for the tag:
+# - macOS: Apple Silicon (arm64) and Intel (x64) .dmg installers
+# - Windows: x64 setup .exe (NSIS installer) and portable .exe
+#
+# - Pushing a tag like `v1.2.0` builds that tag for every platform and creates
+#   the release if it does not exist yet.
+# - "Run workflow" (workflow_dispatch) builds the selected branch and attaches
+#   the files to an existing release tag, e.g. to add a platform to a release
+#   that was first published without it.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach the files to (e.g. v1.0.0)'
+        required: true
+      platform:
+        description: 'Which platforms to build'
+        type: choice
+        options: [all, macos, windows]
+        default: all
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}-${{ inputs.platform || 'all' }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  macos:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install desktop client dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Build macOS installers
+        run: ./scripts/package_mac.sh
+
+      - name: Smoke-test bundled engine
+        run: |
+          APP="app/release/mac-arm64/Open Football Manager.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          RES="$APP/Contents/Resources"
+          SAVES="$(mktemp -d)"
+          "$RES/bin/ofm-bridge" --port 47999 --data-dir "$RES/data" --saves-dir "$SAVES" &
+          PID=$!
+          for _ in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:47999/health; then
+              echo
+              kill "$PID"
+              exit 0
+            fi
+            sleep 0.2
+          done
+          kill "$PID" || true
+          echo "ofm-bridge did not become healthy" >&2
+          exit 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: app/release/*.dmg
+          if-no-files-found: error
+
+      - name: Attach installers to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 \
+            || gh release create "$RELEASE_TAG" --verify-tag --title "Open Football Manager $RELEASE_TAG" --generate-notes \
+            || gh release view "$RELEASE_TAG" >/dev/null
+          gh release upload "$RELEASE_TAG" app/release/*.dmg --clobber
+
+  windows:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Run engine tests on Windows
+        run: cargo test --workspace
+
+      - name: Install desktop client dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Build Windows installer and portable app
+        shell: pwsh
+        run: ./scripts/package_windows.ps1
+
+      - name: Smoke-test packaged app
+        shell: pwsh
+        run: |
+          $bridgeExe = 'app\release\win-unpacked\resources\bin\ofm-bridge.exe'
+          if (Select-String -Path $bridgeExe -Pattern 'VCRUNTIME140' -SimpleMatch -Quiet) {
+            throw 'ofm-bridge.exe depends on the Visual C++ runtime DLL; expected a static CRT build'
+          }
+
+          # Launch the real app: it must start its bundled engine without help.
+          $env:OFM_BRIDGE_PORT = '47998'
+          $app = Start-Process -FilePath 'app\release\win-unpacked\Open Football Manager.exe' -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 90; $i++) {
+            try {
+              $health = Invoke-RestMethod -Uri 'http://127.0.0.1:47998/health' -TimeoutSec 2
+              if ($health.status -eq 'ok') { $ok = $true; break }
+            } catch { }
+            Start-Sleep -Milliseconds 500
+          }
+          Write-Host "engine healthy: $ok"
+
+          # Closing the window should quit the app and stop the engine.
+          $app.Refresh()
+          [void]$app.CloseMainWindow()
+          Start-Sleep -Seconds 5
+          $leftover = Get-Process -Name 'ofm-bridge' -ErrorAction SilentlyContinue
+          Get-Process -Name 'Open Football Manager' -ErrorAction SilentlyContinue | Stop-Process -Force
+          if ($leftover) {
+            $leftover | Stop-Process -Force
+            Write-Warning 'ofm-bridge was still running after the window closed'
+          }
+          if (-not $ok) { throw 'The packaged app did not start its engine' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: |
+            app/release/*-setup.exe
+            app/release/*-portable.exe
+          if-no-files-found: error
+
+      - name: Attach installers to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 \
+            || gh release create "$RELEASE_TAG" --verify-tag --title "Open Football Manager $RELEASE_TAG" --generate-notes \
+            || gh release view "$RELEASE_TAG" >/dev/null
+          gh release upload "$RELEASE_TAG" app/release/*-setup.exe app/release/*-portable.exe --clobber

@@ -13,8 +13,9 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "desktop": "vite build && electron .",
-    "dist:linux": "npm run build && electron-builder --linux AppImage",
-    "dist:mac": "npm run build && electron-builder --mac"
+    "dist:linux": "npm run build && electron-builder --linux AppImage --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "dist:win": "npm run build && electron-builder --win --publish never"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",
@@ -105,6 +106,46 @@
     },
     "dmg": {
       "title": "Open Football Manager ${version}"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "public/logo.png",
+      "extraResources": [
+        {
+          "from": "../target/release/ofm-bridge.exe",
+          "to": "bin/ofm-bridge.exe"
+        },
+        {
+          "from": "../data",
+          "to": "data"
+        }
+      ]
+    },
+    "nsis": {
+      "artifactName": "Open-Football-Manager-${version}-windows-${arch}-setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Open Football Manager",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "Open-Football-Manager-${version}-windows-${arch}-portable.${ext}"
     }
   }
 }

@@ -108,6 +108,8 @@ async function ensureBridgeRunning() {
     {
       cwd: savesDir,
       stdio: ['ignore', 'pipe', 'pipe'],
+      // Keep Windows from opening a console window for the engine process.
+      windowsHide: true,
     }
   );
 

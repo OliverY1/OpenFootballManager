@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **macOS Desktop App (`.dmg`)**: Ad-hoc signed installers for Apple Silicon (`arm64`) and Intel (`x64`), requiring macOS 11+. They bundle a universal `ofm-bridge` engine binary and the default world data. Build locally with `scripts/package_mac.sh` (`npm run dist:mac`).
-- **macOS Release Workflow (`.github/workflows/release-macos.yml`)**: Builds the `.dmg` installers on GitHub Actions, smoke-tests the bundled engine, and attaches them to the GitHub Release on `v*` tag pushes or on manual dispatch for an existing tag.
+- **Windows Desktop App (`.exe`)**: x64 NSIS installer (Start menu and desktop shortcuts, uninstaller that keeps saves) and a portable `.exe`, for Windows 10/11. `ofm-bridge.exe` links the C runtime statically, so the Visual C++ Redistributable is not needed. Build locally with `scripts/package_windows.ps1` (`npm run dist:win`).
+- **Release Workflow (`.github/workflows/release.yml`)**: Builds the macOS `.dmg` and Windows `.exe` apps on GitHub Actions, runs the engine tests on Windows, smoke-tests the packaged apps, and attaches them to the GitHub Release on `v*` tag pushes. It can also be run manually for an existing tag and a chosen platform.
+
+### Fixed
+- The engine process no longer opens a console window on Windows (`windowsHide`).
+- `electron-builder` no longer tries to publish on its own when run in CI (`--publish never`).
 
 ## [1.0.0] - 2026-12-18
 

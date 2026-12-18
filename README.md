@@ -85,6 +85,16 @@ xattr -dr com.apple.quarantine "/Applications/Open Football Manager.app"
 
 Saves and preferences are stored in `~/Library/Application Support/Open Football Manager/saves/` (or your chosen Google Drive folder).
 
+#### Windows (`.exe`)
+
+Download one of these (64-bit Windows 10 or 11):
+- **Installer**: `Open-Football-Manager-1.0.0-windows-x64-setup.exe` adds Start menu and desktop shortcuts and an uninstaller.
+- **Portable**: `Open-Football-Manager-1.0.0-windows-x64-portable.exe` runs without installing.
+
+The app is not code-signed, so Windows SmartScreen may show **"Windows protected your PC"** the first time. Click **More info → Run anyway**.
+
+Saves and preferences are stored in `%APPDATA%\Open Football Manager\saves\` (or your chosen Google Drive folder). Uninstalling keeps your saves.
+
 #### Linux (`.AppImage`)
 
 
@@ -120,7 +130,13 @@ Or build your own standalone app:
 ./scripts/package_mac.sh     # macOS arm64 + x64 .dmg (run on macOS; needs rustup)
 ```
 
-Pushing a `v*` tag also builds the macOS `.dmg` files on GitHub Actions ([`release-macos.yml`](.github/workflows/release-macos.yml)) and attaches them to the release.
+On Windows, in PowerShell:
+
+```powershell
+.\scripts\package_windows.ps1   # Windows x64 setup .exe + portable .exe
+```
+
+Pushing a `v*` tag also builds the macOS and Windows apps on GitHub Actions ([`release.yml`](.github/workflows/release.yml)) and attaches them to the release.
 
 The Electron desktop app automatically spawns and supervises the compiled Rust `ofm-bridge` engine on `127.0.0.1:47890` (override with `OFM_BRIDGE_PORT=<port>`).
 
