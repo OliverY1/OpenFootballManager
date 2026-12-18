@@ -19,6 +19,16 @@ Open Football Manager pairs a deterministic, scientifically calibrated **9-crate
 
 ---
 
+## Next: Stabilization (v1.0.1 → v1.2)
+
+A full review of v1.0.0 found save-safety, season, economy and match-statistics problems. The prioritized fix plan, with evidence and acceptance tests for each item, is in [STABILIZATION_ROADMAP.md](STABILIZATION_ROADMAP.md).
+
+- **v1.0.1 — Don't lose progress, stay safe**: autosave, save on quit, an engine access token, and bridge supervision.
+- **v1.1 — Season and economy correctness**: home/away fixture alternation, wage budgets and the transfer market, money supply, suspensions and injuries, ageing.
+- **v1.2 — Match engine accuracy**: stat counting fixes, rule edge cases, and calibration against real-league targets.
+
+---
+
 ## Post-1.0 Ideas (Community & Future Extensions)
 
 - Multi-nation continental club competitions and international windows.
