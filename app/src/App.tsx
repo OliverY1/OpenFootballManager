@@ -21,7 +21,7 @@ import {
   Play,
   LogOut,
 } from 'lucide-react';
-import { formatMoney, rpc } from './api';
+import { formatMoney, rpc, sanitizeSlotName, setBridgeConnection } from './api';
 import type {
   CloudStatus,
   ClubSummary,
@@ -104,8 +104,10 @@ export default function App() {
   const [prefsLoaded, setPrefsLoaded] = useState<boolean>(false);
   const [showPrefsModal, setShowPrefsModal] = useState<boolean>(false);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [activeSlot, setActiveSlot] = useState<string | null>(null);
+  const [bridgeEpoch, setBridgeEpoch] = useState<number>(0);
   const [activePackId, setActivePackId] = useState<string>('default_world');
-  const [engineVersion, setEngineVersion] = useState<string>('1.0.0');
+  const [engineVersion, setEngineVersion] = useState<string>('1.0.1');
   const [clubsMap, setClubsMap] = useState<
     Record<string, { short_name: string; primary_color: string; secondary_color: string }>
   >({});
@@ -138,6 +140,65 @@ export default function App() {
   const shortcutsDialogRef = useRef<HTMLDialogElement | null>(null);
   const leaveDialogRef = useRef<HTMLDialogElement | null>(null);
   const saveDialogRef = useRef<HTMLDialogElement | null>(null);
+  const activeSlotRef = useRef<string | null>(null);
+  activeSlotRef.current = activeSlot;
+
+  const defaultSlotForDash = (d: DashboardData): string =>
+    sanitizeSlotName(`${d.user_club.short_name.toLowerCase()}_career`);
+
+  const autosaveCareer = async (slotOverride?: string, dashFallback?: DashboardData): Promise<string | null> => {
+    const targetDash = dashFallback || dashboard;
+    const rawSlot =
+      slotOverride || activeSlotRef.current || (targetDash ? defaultSlotForDash(targetDash) : null);
+    if (!rawSlot) return null;
+    try {
+      const res = await rpc<{ saved: boolean; slot_name?: string }>('save_career', { slot_name: rawSlot });
+      const canonical = res?.slot_name || sanitizeSlotName(rawSlot);
+      setActiveSlot(canonical);
+      activeSlotRef.current = canonical;
+      return canonical;
+    } catch {
+      return null;
+    }
+  };
+
+  // Sync active career slot & match status to Electron main process for save-on-quit & crash recovery
+  useEffect(() => {
+    window.ofmBridge
+      ?.setCareerState({
+        slotName: dashboard ? activeSlot : null,
+        inMatch: tab === 'match',
+      })
+      .catch(() => {});
+  }, [dashboard, activeSlot, tab]);
+
+  // Listen for supervised bridge restarts (P4) and seamlessly restore the last autosave
+  useEffect(() => {
+    if (!window.ofmBridge?.onEngineRestarted) return;
+    return window.ofmBridge.onEngineRestarted(async ({ port, token, slotName }) => {
+      setBridgeConnection(port, token);
+      setBridgeEpoch((e) => e + 1);
+      if (slotName) {
+        try {
+          const restored = await rpc<DashboardData>('load_career', { slot_name: slotName });
+          resetCareerCaches();
+          setDashboard(restored);
+          setMatchInit(null);
+          setActiveSlot(slotName);
+          setTab('dashboard');
+          showToast(`Engine restarted — restored autosave "${slotName}".`);
+        } catch (err: any) {
+          setDashboard(null);
+          setMatchInit(null);
+          setActiveSlot(null);
+          setTab('dashboard');
+          showToast(err?.message || 'Engine restarted; reload your career from the Start Screen.');
+        }
+      } else {
+        showToast('Game engine restarted.');
+      }
+    });
+  }, []);
 
   const persistPrefs = async (next: UserPrefs) => {
     let saved = next;
@@ -227,7 +288,7 @@ export default function App() {
       })
       .catch(() => {});
     loadClubsVisuals(activePackId);
-  }, [activePackId]);
+  }, [activePackId, bridgeEpoch]);
 
   // Synchronize native <dialog> modals cleanly via showModal() / close()
   useEffect(() => {
@@ -273,8 +334,11 @@ export default function App() {
       const res = await rpc<{ summary: SeasonHistoryEntry; dashboard: DashboardData }>('advance_season');
       resetCareerCaches();
       setDashboard(res.dashboard);
+      const savedSlot = await autosaveCareer(undefined, res.dashboard);
       showToast(
-        `Season ${res.dashboard.season} underway — ${res.summary.tier1_champion} won the title & youth intake arrived.`
+        savedSlot
+          ? `Season ${res.dashboard.season} underway (${res.summary.tier1_champion} champions) • saved ${savedSlot}.`
+          : `Season ${res.dashboard.season} underway — ${res.summary.tier1_champion} won the title & youth intake arrived.`
       );
     } catch (e: any) {
       showToast(e?.message || 'Season rollover failed');
@@ -358,7 +422,7 @@ export default function App() {
       showToast('Finish or Sim to FT before saving your career.');
       return;
     }
-    setSaveSlotName(`${dashboard.user_club.short_name.toLowerCase()}_career`);
+    setSaveSlotName(activeSlot || defaultSlotForDash(dashboard));
     setSaveTarget(prefs.defaultSaveStorage);
     setRememberTarget(false);
     setSaveModalError('');
@@ -368,11 +432,14 @@ export default function App() {
 
   const executeSave = async () => {
     if (!dashboard || savingCareer) return;
-    const slot = saveSlotName.trim() || `${dashboard.user_club.short_name.toLowerCase()}_career`;
+    const rawSlot = saveSlotName.trim() || activeSlot || defaultSlotForDash(dashboard);
     setSavingCareer(true);
     setSaveModalError('');
     try {
-      await rpc('save_career', { slot_name: slot });
+      const saveRes = await rpc<{ saved: boolean; slot_name?: string }>('save_career', { slot_name: rawSlot });
+      const slot = saveRes?.slot_name || sanitizeSlotName(rawSlot);
+      setActiveSlot(slot);
+      activeSlotRef.current = slot;
       if (rememberTarget && saveTarget !== prefs.defaultSaveStorage) {
         const updated = { ...prefs, defaultSaveStorage: saveTarget };
         if (window.ofmCloud) await window.ofmCloud.savePrefs(updated);
@@ -400,7 +467,7 @@ export default function App() {
         } catch (uploadErr) {
           if (isSignedOutError(uploadErr)) refreshCloudStatus();
           setSaveModalError(
-            `Your career was saved on this computer, but the Google Drive upload failed: ${cloudErrorMessage(
+            `Your career was saved on this computer (${slot}.db), but the Google Drive upload failed: ${cloudErrorMessage(
               uploadErr
             )}`
           );
@@ -419,9 +486,14 @@ export default function App() {
     }
   };
 
-  const returnToMainMenu = () => {
+  const returnToMainMenu = async () => {
+    if (dashboard && tab !== 'match') {
+      await autosaveCareer();
+    }
     resetCareerCaches();
     setDashboard(null);
+    setActiveSlot(null);
+    activeSlotRef.current = null;
     setMatchInit(null);
     setTab('dashboard');
   };
@@ -490,17 +562,25 @@ export default function App() {
         <StartScreen
           prefs={prefs}
           cloudStatus={cloudStatus}
+          bridgeEpoch={bridgeEpoch}
           onCloudStatusChange={setCloudStatus}
           onOpenPreferences={() => {
             refreshCloudStatus();
             setShowPrefsModal(true);
           }}
-          onEnterCareer={(d, packId) => {
+          onEnterCareer={(d, packId, loadedSlot) => {
             resetCareerCaches();
             if (packId) setActivePackId(packId);
             else if (Object.keys(clubsMap).length === 0) loadClubsVisuals(activePackId);
+            const initialSlot = loadedSlot || defaultSlotForDash(d);
+            setActiveSlot(initialSlot);
+            activeSlotRef.current = initialSlot;
             setDashboard(d);
             setTab('dashboard');
+            // Persist brand-new careers immediately so crash/quit recovery always has a save on disk
+            if (!loadedSlot) {
+              autosaveCareer(initialSlot, d);
+            }
           }}
         />
         <PreferencesDialog
@@ -569,6 +649,7 @@ export default function App() {
             <div className="text-xs text-[#b4bcc9] font-mono-num truncate mt-1">
               {dashboard.competition_name} ({dashboard.season}) • MD {dashboard.current_matchday} •{' '}
               {dashboard.current_date}
+              {activeSlot && <span className="text-[#848d9e]"> • {activeSlot}</span>}
             </div>
           </div>
         </div>
@@ -767,6 +848,7 @@ export default function App() {
                 resetCareerCaches();
                 setDashboard(nextDash);
                 setTab('dashboard');
+                autosaveCareer(undefined, nextDash);
               }}
               onRefreshDashboard={refreshDashboard}
               onToast={showToast}
@@ -791,11 +873,16 @@ export default function App() {
           {tab === 'match' && matchInit && (
             <MatchView
               initData={matchInit}
-              onFinished={(nextDash) => {
+              onFinished={async (nextDash) => {
                 setDashboard(nextDash);
                 setMatchInit(null);
                 setTab('dashboard');
-                showToast('Matchday completed & standings updated.');
+                const savedSlot = await autosaveCareer(undefined, nextDash);
+                showToast(
+                  savedSlot
+                    ? `Matchday completed & saved (${savedSlot}).`
+                    : 'Matchday completed & standings updated.'
+                );
               }}
             />
           )}

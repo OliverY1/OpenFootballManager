@@ -11,49 +11,70 @@ pub fn generate_double_round_robin(
     generate_double_round_robin_with_prefix(competition_id, "fx", club_ids, start_date_str)
 }
 
+const BYE_SLOT: &str = "__OFM_BYE__";
+
 /// Same as `generate_double_round_robin`, with a custom fixture ID prefix so multiple tiers
 /// in the same pyramid never collide on fixture IDs.
+///
+/// Uses a canonical Berger table so home/away venues properly alternate (no club ever plays
+/// more than 2 consecutive home or away fixtures across the full season) and supports odd
+/// club counts by assigning a bye slot each round.
 pub fn generate_double_round_robin_with_prefix(
     competition_id: &str,
     id_prefix: &str,
     club_ids: &[String],
     start_date_str: &str,
 ) -> Vec<Fixture> {
-    let n = club_ids.len();
-    if n < 2 || !n.is_multiple_of(2) {
+    if club_ids.len() < 2 {
         return Vec::new();
     }
     let start_date = NaiveDate::parse_from_str(start_date_str, "%Y-%m-%d")
         .unwrap_or_else(|_| NaiveDate::from_ymd_opt(2026, 8, 8).unwrap());
 
-    let mut ring: Vec<String> = club_ids.to_vec();
+    let mut teams: Vec<String> = club_ids.to_vec();
+    if !teams.len().is_multiple_of(2) {
+        teams.push(BYE_SLOT.to_string());
+    }
+
+    let n = teams.len();
     let half = n / 2;
     let first_leg_rounds = n - 1;
-    let mut fixtures = Vec::with_capacity(n * (n - 1));
+    let mut fixtures = Vec::with_capacity(club_ids.len() * (club_ids.len() - 1));
     let mut fx_counter = 1_u32;
 
-    // First half of season
+    // First half of season using canonical Berger table pairings:
+    // Pivot team (index n - 1) alternates home/away each round, and remaining pairs
+    // shift by `half` mod (n - 1), guaranteeing <= 2 consecutive home or away games.
     for round in 0..first_leg_rounds {
         let matchday = (round + 1) as u32;
         let date = start_date + Duration::days((round as i64) * 7);
         let date_str = date.format("%Y-%m-%d").to_string();
+        let s = (round * half) % first_leg_rounds;
 
-        for i in 0..half {
-            let a = &ring[i];
-            let b = &ring[n - 1 - i];
-            // Alternate home/away each round to prevent long home/away streaks
-            let (home, away) = if (round + i) % 2 == 0 {
-                (a.clone(), b.clone())
+        for k in 0..half {
+            let (home, away) = if k == 0 {
+                if round.is_multiple_of(2) {
+                    (&teams[s], &teams[n - 1])
+                } else {
+                    (&teams[n - 1], &teams[s])
+                }
             } else {
-                (b.clone(), a.clone())
+                let a = (s + k) % first_leg_rounds;
+                let b = (s + first_leg_rounds - k) % first_leg_rounds;
+                (&teams[a], &teams[b])
             };
+
+            if home == BYE_SLOT || away == BYE_SLOT {
+                continue;
+            }
+
             fixtures.push(Fixture {
                 id: format!("{}_{:04}", id_prefix, fx_counter),
                 competition_id: competition_id.to_string(),
                 matchday,
                 date: date_str.clone(),
-                home_club_id: home,
-                away_club_id: away,
+                home_club_id: home.clone(),
+                away_club_id: away.clone(),
                 status: FixtureStatus::Scheduled,
                 home_goals: None,
                 away_goals: None,
@@ -68,13 +89,9 @@ pub fn generate_double_round_robin_with_prefix(
             });
             fx_counter += 1;
         }
-
-        // Rotate all elements except index 0
-        let last = ring.pop().unwrap();
-        ring.insert(1, last);
     }
 
-    // Second half of season (reversed home/away venues)
+    // Second half of season (mirrored home/away venues)
     let first_leg_count = fixtures.len();
     for idx in 0..first_leg_count {
         let orig = fixtures[idx].clone();
@@ -181,15 +198,82 @@ mod tests {
 
     #[test]
     fn generates_valid_double_round_robin_for_16_clubs() {
-        let clubs: Vec<String> = (1..=16).map(|i| format!("c{i}")).collect();
-        let fixtures = generate_double_round_robin("comp", &clubs, "2026-08-08");
-        assert_eq!(fixtures.len(), 16 * 15); // 240 matches across 30 matchdays
-        assert_eq!(fixtures.iter().map(|f| f.matchday).max(), Some(30));
-        for c in &clubs {
-            let home_cnt = fixtures.iter().filter(|f| &f.home_club_id == c).count();
-            let away_cnt = fixtures.iter().filter(|f| &f.away_club_id == c).count();
-            assert_eq!(home_cnt, 15);
-            assert_eq!(away_cnt, 15);
+        for n in [4usize, 6, 8, 12, 16, 20] {
+            let clubs: Vec<String> = (1..=n).map(|i| format!("c{i}")).collect();
+            let fixtures = generate_double_round_robin("comp", &clubs, "2026-08-08");
+            assert_eq!(fixtures.len(), n * (n - 1));
+            assert_eq!(fixtures.iter().map(|f| f.matchday).max(), Some((2 * (n - 1)) as u32));
+
+            // Every pair plays once home and once away
+            let mut pairs = std::collections::BTreeSet::new();
+            for f in &fixtures {
+                assert!(
+                    pairs.insert((f.home_club_id.clone(), f.away_club_id.clone())),
+                    "duplicate pairing for n={n}"
+                );
+            }
+            assert_eq!(pairs.len(), n * (n - 1));
+
+            // Nobody plays twice in any round
+            for md in 1..=(2 * (n - 1)) as u32 {
+                let mut seen = std::collections::BTreeSet::new();
+                for f in fixtures.iter().filter(|f| f.matchday == md) {
+                    assert!(seen.insert(f.home_club_id.clone()));
+                    assert!(seen.insert(f.away_club_id.clone()));
+                }
+                assert_eq!(seen.len(), n);
+            }
+
+            // S1: No club ever has more than 2 consecutive home or away games
+            for c in &clubs {
+                let mut club_fx: Vec<&Fixture> = fixtures
+                    .iter()
+                    .filter(|f| &f.home_club_id == c || &f.away_club_id == c)
+                    .collect();
+                club_fx.sort_by_key(|f| f.matchday);
+                assert_eq!(club_fx.len(), 2 * (n - 1));
+                let home_cnt = club_fx.iter().filter(|f| &f.home_club_id == c).count();
+                assert_eq!(home_cnt, n - 1);
+
+                let mut streak = 0usize;
+                let mut prev_home: Option<bool> = None;
+                for f in club_fx {
+                    let is_home = &f.home_club_id == c;
+                    if prev_home == Some(is_home) {
+                        streak += 1;
+                    } else {
+                        streak = 1;
+                        prev_home = Some(is_home);
+                    }
+                    assert!(
+                        streak <= 2,
+                        "club {c} (n={n}) had {streak} consecutive {} games at MD {}",
+                        if is_home { "home" } else { "away" },
+                        f.matchday
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn generates_valid_double_round_robin_with_byes_for_odd_club_counts() {
+        for n in [5usize, 7, 15] {
+            let clubs: Vec<String> = (1..=n).map(|i| format!("c{i}")).collect();
+            let fixtures = generate_double_round_robin("comp", &clubs, "2026-08-08");
+            assert_eq!(fixtures.len(), n * (n - 1));
+            let mut pairs = std::collections::BTreeSet::new();
+            for f in &fixtures {
+                assert_ne!(f.home_club_id, BYE_SLOT);
+                assert_ne!(f.away_club_id, BYE_SLOT);
+                assert!(pairs.insert((f.home_club_id.clone(), f.away_club_id.clone())));
+            }
+            for c in &clubs {
+                let home_cnt = fixtures.iter().filter(|f| &f.home_club_id == c).count();
+                let away_cnt = fixtures.iter().filter(|f| &f.away_club_id == c).count();
+                assert_eq!(home_cnt, n - 1);
+                assert_eq!(away_cnt, n - 1);
+            }
         }
     }
 

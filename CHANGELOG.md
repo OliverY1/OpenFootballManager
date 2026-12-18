@@ -7,12 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-18
+
 ### Added
+- **Autosave & Save-on-Quit (`App.tsx`, `StartScreen.tsx`, `app/electron/main.cjs`, `preload.cjs`)**:
+  - Tracks the active save slot across new and loaded careers, displays it in the top header, pre-fills the Save dialog, and autosaves automatically on career creation, after every match (`Continue & Save`), after season rollover, on club switches, when returning to the Main Menu, and on window close / app quit (`Cmd+Q` / `Alt+F4`).
+- **Engine Launch Token, Bridge Supervision & Non-Blocking Concurrency (`ofm-bridge`, `main.cjs`, `api.ts`)**:
+  - Generates a fresh 256-bit random token per launch passed via `OFM_BRIDGE_TOKEN` / `X-OFM-Token` and removes wildcard CORS (`Access-Control-Allow-Origin: *`), returning `401 Unauthorized` to cross-origin or unauthenticated requests.
+  - Spawns a dedicated `ofm-bridge` instance on an OS-assigned port (`--port 0`, parsing `OFM_BRIDGE_READY port=N`) instead of reusing arbitrary listeners on port `47890`, and detects unexpected bridge exits with a one-click **Restart Engine** prompt that restores the last autosave.
+  - Moves HTTP connection reading onto bounded worker threads with a 1-second initial read timeout feeding the single-threaded engine via an `mpsc` channel so idle or malformed sockets cannot stall the game.
 - **macOS Desktop App (`.dmg`)**: Ad-hoc signed installers for Apple Silicon (`arm64`) and Intel (`x64`), requiring macOS 11+. They bundle a universal `ofm-bridge` engine binary and the default world data. Build locally with `scripts/package_mac.sh` (`npm run dist:mac`).
 - **Windows Desktop App (`.exe`)**: x64 NSIS installer (Start menu and desktop shortcuts, uninstaller that keeps saves) and a portable `.exe`, for Windows 10/11. `ofm-bridge.exe` links the C runtime statically, so the Visual C++ Redistributable is not needed. Build locally with `scripts/package_windows.ps1` (`npm run dist:win`).
 - **Release Workflow (`.github/workflows/release.yml`)**: Builds the macOS `.dmg` and Windows `.exe` apps on GitHub Actions, runs the engine tests on Windows, smoke-tests the packaged apps, and attaches them to the GitHub Release on `v*` tag pushes. It can also be run manually for an existing tag and a chosen platform.
 
 ### Fixed
+- **Save Listing, Schema Check & Canonical Slot Naming (`ofm-persistence`, `ofm-bridge`, `App.tsx`)**:
+  - `list_saves` now skips stray `.db` files without a valid snapshot and `load_career` safely resolves both sanitized and user-renamed single-component filenames (e.g. `my career (1).db`). `save_career` returns the canonical sanitized `slot_name` so the save toast and active slot always match the file on disk.
+  - `load_career` validates `schema_version` and refuses saves created by newer incompatible versions with a clear error message.
+- **Unicode Manager Names & Mid-Season Rollover Guard (`ofm-world`, `ofm-bridge`)**:
+  - Manager name and nationality length checks now count Unicode characters (`chars().count()`) instead of UTF-8 bytes so Cyrillic, CJK, and accented names up to 48 characters are preserved.
+  - `advance_season` / `advance_to_next_season` now rejects mid-season calls while the user still has scheduled fixtures remaining.
+- **CI Workflow (`.github/workflows/ci.yml`)**: Added `actions/setup-python`, `numpy` installation, and `research/test_bridge_e2e.py` (including token/CORS/concurrency/autosave checks) so CI passes on every push.
 - The engine process no longer opens a console window on Windows (`windowsHide`).
 - `electron-builder` no longer tries to publish on its own when run in CI (`--publish never`).
 - **Google Drive save setup overhaul** (`app/electron/gdrive.cjs`, `GoogleDriveConnectCard.tsx`):

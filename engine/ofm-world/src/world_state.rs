@@ -38,7 +38,8 @@ use ofm_ai::{
 use ofm_analytics::MatchStatsReport;
 use ofm_core::{
     BoardExpectation, CareerHistoryEntry, Club, Competition, DeterministicRng, Fixture,
-    FixtureStatus, LeagueTableRow, Player, PlayerSeasonStats, SeasonHistoryEntry, TeamSide,
+    FixtureStatus, InjuryRecord, LeagueTableRow, MatchEventKind, Player, PlayerSeasonStats,
+    SeasonHistoryEntry, TeamSide,
 };
 use ofm_match::{MatchEngine, MatchResult, TeamMatchSetup};
 use ofm_tactics::TeamTactics;
@@ -141,6 +142,12 @@ pub struct WorldState {
     pub last_board_request_matchday: u32,
     #[serde(default)]
     pub last_press_conference_matchday: u32,
+    /// Clubs granted a first-round bye when total club count is not a power of two (S3).
+    #[serde(default)]
+    pub cup_bye_clubs: Vec<String>,
+    /// Tracks the last season in which the user received an expiring-contract warning (S5).
+    #[serde(default)]
+    pub expiry_warning_sent_season: u32,
 }
 
 impl WorldState {
@@ -191,8 +198,8 @@ impl WorldState {
         // Generate double round-robin schedules for every league tier
         let fixtures = Self::build_league_schedules(&competitions, &clubs, &start_date);
 
-        // Generate Valoria FA Cup opening round across all clubs in the pyramid
-        let cup_fixtures = Self::build_opening_cup_round(
+        // Generate Valoria FA Cup opening round across all clubs in the pyramid (with byes if non-power-of-2)
+        let (cup_fixtures, cup_bye_clubs) = Self::build_opening_cup_round(
             primary_comp.current_season,
             &start_date,
             &clubs,
@@ -270,6 +277,8 @@ impl WorldState {
             season_awards: Vec::new(),
             last_board_request_matchday: 0,
             last_press_conference_matchday: 0,
+            cup_bye_clubs,
+            expiry_warning_sent_season: 0,
         }
     }
 
@@ -303,38 +312,73 @@ impl WorldState {
         all_fixtures
     }
 
+    /// Builds the opening cup round across ALL clubs in the world.
+    /// When the club count is not a power of two (e.g., 20 clubs in a custom pack),
+    /// the lowest-reputation `2 * (N - P)` clubs play a Preliminary Round and the
+    /// remaining highest-reputation clubs receive a bye into the next power-of-two round (S3).
     fn build_opening_cup_round(
         season: u32,
         start_date: &str,
         clubs: &BTreeMap<String, Club>,
         seed: u64,
-    ) -> Vec<Fixture> {
-        let mut all_club_ids: Vec<String> = clubs.keys().cloned().collect();
-        all_club_ids.sort();
-        if all_club_ids.len() < 2 {
-            return Vec::new();
+    ) -> (Vec<Fixture>, Vec<String>) {
+        let n = clubs.len();
+        if n < 2 {
+            return (Vec::new(), Vec::new());
         }
-        // Trim to largest power of two (32, 16, 8, 4, 2) for a clean single-elimination bracket
-        let mut bracket_size = 2;
-        while bracket_size * 2 <= all_club_ids.len() {
-            bracket_size *= 2;
+        let mut prev_pow2 = 2usize;
+        while prev_pow2 * 2 <= n {
+            prev_pow2 *= 2;
         }
-        all_club_ids.truncate(bracket_size);
-
-        let (label, md_slot, date_str) = cup_round_schedule(start_date, bracket_size);
         let mut cup_rng = DeterministicRng::from_seed(
             seed ^ ((season as u64).wrapping_mul(0x517C_C1B7_2722_0A95)) ^ 0xFAC0_0001,
         );
-        generate_cup_round(
+
+        if n == prev_pow2 {
+            let mut all_club_ids: Vec<String> = clubs.keys().cloned().collect();
+            all_club_ids.sort();
+            let (label, md_slot, date_str) = cup_round_schedule(start_date, n);
+            let ties = generate_cup_round(
+                CUP_COMPETITION_ID,
+                season,
+                1,
+                label,
+                md_slot,
+                &date_str,
+                &all_club_ids,
+                &mut cup_rng,
+            );
+            return (ties, Vec::new());
+        }
+
+        // Non-power-of-two: lowest-reputation 2*(N - prev_pow2) clubs play Preliminary Round;
+        // top clubs get a bye into the power-of-two round so every club participates.
+        let mut by_rep: Vec<&Club> = clubs.values().collect();
+        by_rep.sort_by(|a, b| a.reputation.cmp(&b.reputation).then_with(|| a.id.cmp(&b.id)));
+        let prelim_clubs_count = 2 * (n - prev_pow2);
+        let prelim_clubs: Vec<String> = by_rep[..prelim_clubs_count]
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        let bye_clubs: Vec<String> = by_rep[prelim_clubs_count..]
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+
+        let start_d = NaiveDate::parse_from_str(start_date, "%Y-%m-%d")
+            .unwrap_or_else(|_| NaiveDate::from_ymd_opt(2026, 8, 8).unwrap());
+        let prelim_date = (start_d + Duration::days(3)).format("%Y-%m-%d").to_string();
+        let ties = generate_cup_round(
             CUP_COMPETITION_ID,
             season,
             1,
-            label,
-            md_slot,
-            &date_str,
-            &all_club_ids,
+            "Preliminary Round",
+            1,
+            &prelim_date,
+            &prelim_clubs,
             &mut cup_rng,
-        )
+        );
+        (ties, bye_clubs)
     }
 
     pub fn all_competitions(&self) -> Vec<Competition> {
@@ -368,12 +412,11 @@ impl WorldState {
         self.competition.name.clone()
     }
 
+    /// S12: Always returns the football season year (rather than calendar year flipping on Jan 1)
+    /// so player ages, contract valuations, and contract expiry lengths stay consistent across
+    /// the January transfer window.
     pub fn current_year(&self) -> u32 {
-        self.current_date
-            .split('-')
-            .next()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(self.competition.current_season)
+        self.competition.current_season
     }
 
     fn effective_season_start(&self) -> String {
@@ -655,7 +698,8 @@ impl WorldState {
     }
 
     fn finish_remaining_ai_season_fixtures(&mut self) {
-        for _guard in 0..64 {
+        // S3: Generous safety bound (512 date batches) supports custom packs with large leagues/cups.
+        for _guard in 0..512 {
             let earliest_date = self
                 .fixtures
                 .iter()
@@ -666,21 +710,31 @@ impl WorldState {
             let Some(date) = earliest_date else {
                 break;
             };
-            let batch: Vec<String> = self
+            let batch_info: Vec<(String, u32, bool)> = self
                 .fixtures
                 .iter()
                 .chain(self.cup_fixtures.iter())
                 .filter(|f| f.status == FixtureStatus::Scheduled && f.date == date)
-                .map(|f| f.id.clone())
+                .map(|f| (f.id.clone(), f.matchday, f.is_knockout))
                 .collect();
-            if batch.is_empty() {
+            if batch_info.is_empty() {
                 break;
             }
+            let batch: Vec<String> = batch_info.iter().map(|(id, _, _)| id.clone()).collect();
+            let is_cup_only = batch_info.iter().all(|(_, _, ko)| *ko);
+            let batch_md = batch_info
+                .iter()
+                .filter(|(_, _, ko)| !*ko)
+                .map(|(_, md, _)| *md)
+                .next()
+                .unwrap_or(self.current_matchday);
+
             let results = self.simulate_fixtures_parallel(&batch);
             for (fid, res) in results {
                 self.apply_match_result(&fid, &res);
             }
             self.progress_cup_if_round_complete();
+            self.advance_post_matchday(&date, batch_md, is_cup_only);
         }
     }
 
@@ -784,7 +838,7 @@ impl WorldState {
             .cloned()
             .collect();
 
-        if latest_ties.len() == 1 {
+        if latest_ties.len() == 1 && self.cup_bye_clubs.is_empty() {
             // The Final has concluded — award Cup prize money once per season!
             let season = self.competition.current_season;
             if self.cup_prizes_awarded_season != season {
@@ -852,12 +906,15 @@ impl WorldState {
             return;
         }
 
-        // Extract advancing winners from the completed round
-        let mut winners: Vec<String> = Vec::with_capacity(latest_ties.len());
+        // Extract advancing winners from the completed round plus any first-round bye clubs (S3)
+        let mut winners: Vec<String> = Vec::with_capacity(latest_ties.len() + self.cup_bye_clubs.len());
         for tie in &latest_ties {
             if let Some(wid) = Self::fixture_winner_club_id(tie) {
                 winners.push(wid);
             }
+        }
+        if !self.cup_bye_clubs.is_empty() {
+            winners.extend(std::mem::take(&mut self.cup_bye_clubs));
         }
         if winners.len() < 2 {
             return;
@@ -936,9 +993,40 @@ impl WorldState {
         let mut is_knockout = false;
         let mut competition_id = String::new();
 
+        let home_comp_tier = self
+            .clubs
+            .get(&result.home_club_id)
+            .and_then(|hc| {
+                self.competitions
+                    .iter()
+                    .find(|c| c.id == hc.league_id)
+                    .map(|c| c.tier)
+            })
+            .unwrap_or(1);
+        let home_league_pos_factor: f32 = if !is_knockout {
+            let table = self.league_table_for(
+                self.clubs
+                    .get(&result.home_club_id)
+                    .map(|c| c.league_id.as_str())
+                    .unwrap_or(&self.competition.id),
+            );
+            let total = table.len().max(1) as f32;
+            table
+                .iter()
+                .find(|r| r.club_id == result.home_club_id)
+                .map(|r| 1.0 - ((r.position.saturating_sub(1)) as f32 / total))
+                .unwrap_or(0.5)
+        } else {
+            0.75
+        };
+
         let home_att = self.find_fixture(fixture_id).and_then(|fx| {
             self.clubs.get(&fx.home_club_id).map(|hc| {
-                let fill = (0.72 + (hc.reputation as f32 / 10_000.0) * 0.25).clamp(0.65, 0.99);
+                // S7: Attendance responds to club reputation AND live league standing
+                let fill = (0.64
+                    + (hc.reputation as f32 / 10_000.0) * 0.22
+                    + home_league_pos_factor * 0.12)
+                    .clamp(0.58, 0.99);
                 (hc.stadium_capacity as f32 * fill) as u32
             })
         });
@@ -960,10 +1048,12 @@ impl WorldState {
             competition_id = fx.competition_id.clone();
         }
 
-        // Gate receipts for home club
+        // S7: Gate receipts tied to actual attendance & division ticket pricing
         let mut user_gate_receipt: Option<i64> = None;
         if let Some(hc) = self.clubs.get_mut(&result.home_club_id) {
-            let ticket_income = (hc.stadium_capacity as i64) * 32;
+            let att = home_att.unwrap_or((hc.stadium_capacity as f32 * 0.80) as u32) as i64;
+            let ticket_price: i64 = if home_comp_tier == 1 { 28 } else { 16 };
+            let ticket_income = att * ticket_price;
             hc.finances.balance += ticket_income;
             if hc.id == self.user_club_id {
                 user_gate_receipt = Some(ticket_income);
@@ -982,12 +1072,55 @@ impl WorldState {
             );
         }
 
+        // S8: Count down existing suspensions for players at the two clubs that just played
+        for player in self.players.values_mut() {
+            if player.suspended_matches > 0
+                && (player.club_id.as_deref() == Some(result.home_club_id.as_str())
+                    || player.club_id.as_deref() == Some(result.away_club_id.as_str()))
+            {
+                player.suspended_matches = player.suspended_matches.saturating_sub(1);
+            }
+        }
+
+        // S8: Collect red-card bans and in-match injuries directly from simulated match events
+        let mut new_bans: BTreeMap<String, (u8, &'static str)> = BTreeMap::new();
+        let mut match_injuries: Vec<(String, bool)> = Vec::new();
+        for ev in &result.events {
+            match &ev.kind {
+                MatchEventKind::RedCard { second_yellow } => {
+                    if let Some(pid) = &ev.player_id {
+                        let (games, reason) = if *second_yellow {
+                            (1_u8, "two yellow cards")
+                        } else {
+                            (3_u8, "a straight red card")
+                        };
+                        let entry = new_bans.entry(pid.clone()).or_insert((0, reason));
+                        entry.0 = entry.0.max(games);
+                        entry.1 = reason;
+                    }
+                }
+                MatchEventKind::Injury { minor } => {
+                    if let Some(pid) = &ev.player_id {
+                        match_injuries.push((pid.clone(), *minor));
+                    }
+                }
+                _ => {}
+            }
+        }
+
         // Update individual player season stats and post-match condition/morale
+        let mut user_ban_notes: Vec<String> = Vec::new();
         for (pid, pstats) in &result.stats.players {
             if let Some(player) = self.players.get_mut(pid) {
                 player.season_stats.appearances += 1;
-                if pstats.minutes_played >= 45 {
+                // S17: True starts from MatchEngine (never counting 45'+ substitutes as starts)
+                if pstats.started {
                     player.season_stats.starts += 1;
+                }
+                if !is_knockout {
+                    player.season_stats.league_appearances += 1;
+                    player.season_stats.league_goals += pstats.goals;
+                    player.season_stats.league_assists += pstats.assists;
                 }
                 player.season_stats.minutes_played += pstats.minutes_played;
                 player.season_stats.goals += pstats.goals;
@@ -1005,9 +1138,31 @@ impl WorldState {
                 player.season_stats.saves += pstats.saves;
                 if pstats.yellow_card {
                     player.season_stats.yellow_cards += 1;
+                    // S8: 1-match ban on every 5th yellow card accumulated in the season
+                    if !pstats.red_card && player.season_stats.yellow_cards.is_multiple_of(5) {
+                        player.suspended_matches = player.suspended_matches.saturating_add(1);
+                        if player.club_id.as_deref() == Some(self.user_club_id.as_str()) {
+                            user_ban_notes.push(format!(
+                                "{} (1 match — {} yellow cards)",
+                                player.name, player.season_stats.yellow_cards
+                            ));
+                        }
+                    }
                 }
                 if pstats.red_card {
                     player.season_stats.red_cards += 1;
+                }
+                if let Some(&(ban_games, reason)) = new_bans.get(pid) {
+                    player.suspended_matches = player.suspended_matches.saturating_add(ban_games);
+                    if player.club_id.as_deref() == Some(self.user_club_id.as_str()) {
+                        user_ban_notes.push(format!(
+                            "{} ({} match{} — {})",
+                            player.name,
+                            ban_games,
+                            if ban_games == 1 { "" } else { "es" },
+                            reason
+                        ));
+                    }
                 }
                 player.season_stats.rating_sum += pstats.rating;
                 player.season_stats.rating_count += 1;
@@ -1019,6 +1174,74 @@ impl WorldState {
                 let morale_delta = (pstats.rating - 6.4) * 0.03;
                 player.morale = (player.morale + morale_delta).clamp(0.20, 1.0);
             }
+        }
+
+        // S8: Apply in-match injuries to WorldState players
+        let mut user_match_injury_notes: Vec<String> = Vec::new();
+        if !match_injuries.is_empty() {
+            let mut inj_rng = DeterministicRng::from_seed(result.seed ^ 0x1A10_BEEF_u64);
+            let minor_types = ["Bruised Shin", "Tight Calf", "Thigh Contusion", "Ankle Knock"];
+            let major_types = [
+                "Hamstring Strain",
+                "Twisted Ankle",
+                "Groin Tear",
+                "Knee Ligament Sprain",
+            ];
+            for (pid, minor) in match_injuries {
+                if let Some(player) = self.players.get_mut(&pid) {
+                    let (label, days) = if minor {
+                        let idx = inj_rng.range_usize(0, minor_types.len());
+                        (minor_types[idx], inj_rng.range_usize(7, 19) as u32)
+                    } else {
+                        let idx = inj_rng.range_usize(0, major_types.len());
+                        (major_types[idx], inj_rng.range_usize(21, 52) as u32)
+                    };
+                    if days > player.injury_days_remaining {
+                        player.injury_days_remaining = days;
+                        player.active_injury = Some(label.to_string());
+                        player.condition = (player.condition * 0.65).clamp(0.25, 0.70);
+                        player.injury_history.push(InjuryRecord {
+                            date: date.clone(),
+                            injury_type: label.to_string(),
+                            days_out: days,
+                        });
+                        if player.club_id.as_deref() == Some(self.user_club_id.as_str()) {
+                            user_match_injury_notes.push(format!(
+                                "{} ({}, ~{} days)",
+                                player.name, label, days
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        if !user_ban_notes.is_empty() {
+            self.news.insert(
+                0,
+                NewsItem {
+                    date: date.clone(),
+                    headline: "Disciplinary Suspension Issued".to_string(),
+                    body: format!(
+                        "Suspension{} confirmed following the match: {}.",
+                        if user_ban_notes.len() > 1 { "s" } else { "" },
+                        user_ban_notes.join(", ")
+                    ),
+                },
+            );
+        }
+        if !user_match_injury_notes.is_empty() {
+            self.news.insert(
+                0,
+                NewsItem {
+                    date: date.clone(),
+                    headline: "Matchday Injury Report".to_string(),
+                    body: format!(
+                        "Medical staff assessed match injuries: {}.",
+                        user_match_injury_notes.join(", ")
+                    ),
+                },
+            );
         }
 
         // Add news item if user club played
@@ -1172,38 +1395,87 @@ impl WorldState {
         } else {
             prev_world
         };
+        // S9: Base worldwide recovery & injury healing strictly on actual calendar days elapsed
+        let days_elapsed = (next - prev_world).num_days().max(0) as u32;
         let month_changed = next.month() != prev_world.month() || next.year() != prev_world.year();
         self.current_date = next.format("%Y-%m-%d").to_string();
         if !is_cup {
             self.current_matchday = completed_matchday + 1;
         }
 
-        // Weekly finances: pay wages + amortized broadcast/commercial/season-ticket income on league matchdays
+        // S7: Balanced season finances on league matchdays — full 52-week annual wages,
+        // revenue streams, and realistic operating/staff/facility costs spread across the exact
+        // number of league rounds so money supply neither hyperinflates nor starves clubs.
         if !is_cup {
+            let league_rounds: BTreeMap<String, i64> = self
+                .all_competitions()
+                .into_iter()
+                .map(|c| {
+                    let max_md = self
+                        .fixtures
+                        .iter()
+                        .filter(|f| !f.is_knockout && f.competition_id == c.id)
+                        .map(|f| f.matchday)
+                        .max()
+                        .unwrap_or(30)
+                        .max(1) as i64;
+                    (c.id, max_md)
+                })
+                .collect();
+            let comp_tiers: BTreeMap<String, u8> = self
+                .all_competitions()
+                .into_iter()
+                .map(|c| (c.id, c.tier))
+                .collect();
+
             let club_ids: Vec<String> = self.clubs.keys().cloned().collect();
-            let mut user_weekly: Option<(i64, i64, i64, i64)> = None;
+            let mut user_weekly: Option<(i64, i64, i64, i64, i64)> = None;
             for cid in &club_ids {
                 let wage_bill = self.club_weekly_wage_bill(cid);
                 if let Some(club) = self.clubs.get_mut(cid) {
-                    let weekly_bcast = club.finances.broadcast_revenue / 42;
-                    let weekly_comm = club.finances.commercial_revenue / 42;
-                    let weekly_st = club.finances.season_ticket_revenue / 42;
-                    club.finances.balance += (weekly_bcast + weekly_comm + weekly_st) - wage_bill;
+                    let rounds = *league_rounds.get(&club.league_id).unwrap_or(&30);
+                    let tier = *comp_tiers.get(&club.league_id).unwrap_or(&1);
+
+                    let md_bcast = club.finances.broadcast_revenue / rounds;
+                    let md_comm = club.finances.commercial_revenue / rounds;
+                    let md_st = club.finances.season_ticket_revenue / rounds;
+                    // Exact 52-week annual player wages spread across all league rounds
+                    let md_wages = (wage_bill * 52) / rounds;
+
+                    // Realistic annual operating costs: coaching staff, facilities, stadium ops & admin
+                    let staff_sum = club.staff.head_coach_rating as i64
+                        + club.staff.attacking_coach as i64
+                        + club.staff.defensive_coach as i64
+                        + club.staff.fitness_coach as i64
+                        + club.staff.goalkeeping_coach as i64
+                        + club.staff.chief_scout as i64
+                        + club.staff.head_of_youth as i64;
+                    let annual_staff = staff_sum * if tier == 1 { 32_000 } else { 15_000 };
+                    let annual_facilities = (club.training_facilities as i64 + club.youth_facilities as i64)
+                        * if tier == 1 { 460_000 } else { 175_000 };
+                    let annual_stadium_ops = club.stadium_capacity as i64 * if tier == 1 { 265 } else { 135 };
+                    let annual_rev_base = club.finances.broadcast_revenue
+                        + club.finances.commercial_revenue
+                        + club.finances.season_ticket_revenue;
+                    let annual_admin = annual_rev_base * 15 / 100;
+                    let md_ops = (annual_staff + annual_facilities + annual_stadium_ops + annual_admin) / rounds;
+
+                    club.finances.balance += (md_bcast + md_comm + md_st) - md_wages - md_ops;
                     if cid == &self.user_club_id {
-                        user_weekly = Some((weekly_bcast, weekly_comm, weekly_st, wage_bill));
+                        user_weekly = Some((md_bcast, md_comm, md_st, md_wages, md_ops));
                     }
                 }
             }
-            if let Some((bcast, comm, st, wages)) = user_weekly {
+            if let Some((bcast, comm, st, wages, ops)) = user_weekly {
                 self.record_user_finance(
                     FinanceCategory::Broadcast,
                     bcast,
-                    "Weekly broadcast distribution".to_string(),
+                    "Matchday broadcast distribution".to_string(),
                 );
                 self.record_user_finance(
                     FinanceCategory::Commercial,
                     comm,
-                    "Weekly commercial & sponsorship income".to_string(),
+                    "Commercial & sponsorship income".to_string(),
                 );
                 if st > 0 {
                     self.record_user_finance(
@@ -1215,15 +1487,23 @@ impl WorldState {
                 self.record_user_finance(
                     FinanceCategory::Wages,
                     -wages,
-                    "Weekly first-team squad wages".to_string(),
+                    "First-team squad wages (annualized cycle)".to_string(),
+                );
+                self.record_user_finance(
+                    FinanceCategory::Facilities,
+                    -ops,
+                    "Staff salaries, facilities & matchday operations".to_string(),
                 );
             }
         }
 
-        // Between-match injury risk (assessed BEFORE full recovery!), recovery, sharpness & development
+        // S9 & S11: Between-match injury risk, calendar-date recovery, sharpness & development
+        // Mix current_season into seed so draws never repeat across seasons!
         let year = self.current_year();
         let mut dev_rng = DeterministicRng::from_seed(
-            self.seed ^ ((completed_matchday as u64 + if is_cup { 997 } else { 0 }) * 7919),
+            self.seed
+                ^ ((self.competition.current_season as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                ^ ((completed_matchday as u64 + if is_cup { 997 } else { 0 }) * 7919),
         );
         let clubs_snapshot = self.clubs.clone();
         let user_schedule = self.training_schedule.clone();
@@ -1231,6 +1511,7 @@ impl WorldState {
         let cur_date_str = self.current_date.clone();
         let mut new_user_injuries: Vec<(String, String, u32)> = Vec::new();
         let mut new_training_gains: Vec<TrainingGainLog> = Vec::new();
+        let day_fraction = (days_elapsed as f32 / 7.0).clamp(0.0, 2.0);
 
         for player in self.players.values_mut() {
             let is_user_player = player.club_id.as_deref() == Some(self.user_club_id.as_str());
@@ -1239,11 +1520,11 @@ impl WorldState {
 
             if player.injury_days_remaining > 0 {
                 player.injury_days_remaining =
-                    player.injury_days_remaining.saturating_sub(step_days as u32);
+                    player.injury_days_remaining.saturating_sub(days_elapsed);
                 if player.injury_days_remaining == 0 {
                     player.active_injury = None;
                 }
-            } else if !is_cup {
+            } else if !is_cup && days_elapsed >= 4 {
                 // Roll realistic training/workload injury risk using pre-recovery fatigue symmetrically
                 if let Some(club_ref) = player
                     .club_id
@@ -1259,16 +1540,14 @@ impl WorldState {
                 }
             }
 
-            let base_rec = if is_cup {
-                0.16
-            } else if is_rested {
+            let weekly_rec = if is_rested {
                 0.38
             } else {
                 sched.intensity.condition_recovery()
                     + if sched.team_focus == TeamTrainingFocus::Recovery { 0.09 } else { 0.0 }
             };
-            player.condition = (player.condition + base_rec).min(1.0);
-            if !is_cup && !is_rested && player.injury_days_remaining == 0 {
+            player.condition = (player.condition + weekly_rec * day_fraction).min(1.0);
+            if !is_cup && days_elapsed >= 4 && !is_rested && player.injury_days_remaining == 0 {
                 player.sharpness = (player.sharpness + sched.intensity.sharpness_gain()).min(1.0);
             }
 
@@ -1302,6 +1581,48 @@ impl WorldState {
                             new_value: new_val,
                         });
                     }
+                }
+            }
+        }
+
+        // S5: Warn the user in the final weeks of the season about expiring contracts
+        if !is_cup && self.expiry_warning_sent_season != self.competition.current_season {
+            let user_league_max_md = self
+                .fixtures
+                .iter()
+                .filter(|f| !f.is_knockout && f.competition_id == self.user_competition().id)
+                .map(|f| f.matchday)
+                .max()
+                .unwrap_or(30);
+            if self.current_matchday >= user_league_max_md.saturating_sub(5) {
+                let expiring: Vec<String> = self
+                    .players
+                    .values()
+                    .filter(|p| {
+                        p.club_id.as_deref() == Some(self.user_club_id.as_str())
+                            && !p.contract.is_loan
+                            && p.contract.expiry_year <= self.competition.current_season
+                    })
+                    .map(|p| format!("{} ({})", p.name, p.position.short_label()))
+                    .collect();
+                if !expiring.is_empty() {
+                    self.expiry_warning_sent_season = self.competition.current_season;
+                    self.news.insert(
+                        0,
+                        NewsItem {
+                            date: self.current_date.clone(),
+                            headline: format!(
+                                "Contract Alert: {} Player{} Expiring This Season",
+                                expiring.len(),
+                                if expiring.len() == 1 { "" } else { "s" }
+                            ),
+                            body: format!(
+                                "The following players have contracts expiring at the end of the {} season and will depart on free transfers unless renewed: {}.",
+                                self.competition.current_season,
+                                expiring.join(", ")
+                            ),
+                        },
+                    );
                 }
             }
         }
@@ -1510,7 +1831,8 @@ impl WorldState {
 
     pub fn update_manager_name(&mut self, name: String) -> Result<(), String> {
         let trimmed = name.trim();
-        if trimmed.len() < 2 || trimmed.len() > 48 {
+        let char_count = trimmed.chars().count();
+        if !(2..=48).contains(&char_count) {
             return Err("Manager name must be between 2 and 48 characters.".to_string());
         }
         self.manager_profile.name = trimmed.to_string();
@@ -1958,8 +2280,11 @@ impl WorldState {
             spell.end_season = Some(current_season);
         }
 
+        // S11: Mix current_season into job replacement RNG seed
         let mut rng = DeterministicRng::from_seed(
-            self.seed ^ ((self.current_matchday as u64 + 17).wrapping_mul(0x517C_C1B7_2722_0A95)),
+            self.seed
+                ^ ((current_season as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                ^ ((self.current_matchday as u64 + 17).wrapping_mul(0x517C_C1B7_2722_0A95)),
         );
         if let Some(old_club) = self.clubs.get_mut(&old_club_id) {
             old_club.manager = generate_replacement_ai_manager(old_club, &mut rng);
@@ -2424,23 +2749,34 @@ impl WorldState {
             // Pick best suitable target across all other clubs & free agents
             let mut best: Option<(f32, Player, i64)> = None;
             for cand in self.players.values() {
-                if cand.club_id.as_deref() == Some(buyer_id.as_str()) {
+                // S6: Never bid for own players or players currently on loan
+                if cand.club_id.as_deref() == Some(buyer_id.as_str()) || cand.contract.is_loan {
                     continue;
                 }
-                let seller_rep = cand
+                let seller_club = cand
                     .club_id
                     .as_deref()
-                    .and_then(|sid| self.clubs.get(sid))
-                    .map(|c| c.reputation)
-                    .unwrap_or(5500);
+                    .and_then(|sid| self.clubs.get(sid));
+                let seller_rep = seller_club.map(|c| c.reputation).unwrap_or(5500);
                 let fee = if cand.club_id.is_none() {
                     0
                 } else {
                     let mv = cand.market_value(year, seller_rep);
-                    ((mv as f64 * 1.12) / 50_000.0).round() as i64 * 50_000
+                    // S7: Cash-strapped sellers accept closer to market value
+                    let mult = if seller_club.map(|c| c.finances.balance < 0).unwrap_or(false) {
+                        0.92
+                    } else {
+                        1.12
+                    };
+                    ((mv as f64 * mult) / 50_000.0).round() as i64 * 50_000
                 };
                 if let Some(sc) = score_ai_transfer_target(&buyer, needed_pos, cand, fee, year) {
-                    let jittered = sc + rng.range_f32(-6.0, 6.0);
+                    let distress_bonus = if seller_club.map(|c| c.finances.balance < 0).unwrap_or(false) {
+                        4.0
+                    } else {
+                        0.0
+                    };
+                    let jittered = sc + distress_bonus + rng.range_f32(-6.0, 6.0);
                     if best.as_ref().map(|(s, _, _)| jittered > *s).unwrap_or(true) {
                         best = Some((jittered, cand.clone(), fee));
                     }
@@ -2687,6 +3023,16 @@ impl WorldState {
         Ok(msg)
     }
 
+    /// Simulates any remaining scheduled fixtures (including the user's) and advances into
+    /// `current_season + 1`. Used by automated CLI soak tests.
+    pub fn simulate_entire_season_and_advance(&mut self) -> Result<SeasonHistoryEntry, String> {
+        if !self.season_complete {
+            self.finish_remaining_ai_season_fixtures();
+            self.refresh_season_complete_flag();
+        }
+        self.advance_to_next_season()
+    }
+
     /// Executes full end-of-season rollover into `current_season + 1`:
     /// 1. Archives season champions, cup winner, golden boot, promoted/relegated clubs.
     /// 2. Applies active promotion & relegation between Tier 1 and Tier 2 with financial adjustments.
@@ -2695,9 +3041,19 @@ impl WorldState {
     /// 5. Generates 2 deterministic Youth Academy graduates per club.
     /// 6. Generates fresh multi-tier league schedules and a fresh Valoria FA Cup Round of 32.
     pub fn advance_to_next_season(&mut self) -> Result<SeasonHistoryEntry, String> {
+        // P9: Refuse mid-season rollover while the user still has unplayed fixtures
+        if self.next_user_fixture().is_some() {
+            return Err(
+                "Cannot advance to the next season until all your fixtures for the current season are completed."
+                    .to_string(),
+            );
+        }
         if !self.season_complete {
             self.finish_remaining_ai_season_fixtures();
             self.refresh_season_complete_flag();
+            if !self.season_complete {
+                return Err("Season is not complete yet.".to_string());
+            }
         }
 
         let finished_season = self.competition.current_season;
@@ -3357,6 +3713,7 @@ impl WorldState {
             }
             p.club_id = Some(buyer.id.clone());
             p.shirt_number = next_shirt;
+            p.seasons_unattached = 0;
             p.contract.weekly_wage = req.weekly_wage;
             p.contract.expiry_year = year + req.contract_years.clamp(1, 5);
             p.contract.is_loan = req.is_loan;
@@ -3940,5 +4297,23 @@ mod tests {
         }
         let ren = world.renew_player_contract("c_user", &target_id, 25_000, 3);
         assert!(!ren.accepted, "cannot renew contract of a loaned-in player");
+
+        // P7: Manager names are checked by Unicode character count (2..=48), not UTF-8 byte length
+        let cyrillic_name = "Александр Владимирович Соколов"; // 30 chars, 58 UTF-8 bytes
+        assert!(cyrillic_name.len() > 48 && cyrillic_name.chars().count() <= 48);
+        world
+            .update_manager_name(cyrillic_name.to_string())
+            .expect("30-char Cyrillic manager name must be accepted");
+        assert_eq!(world.manager_profile.name, cyrillic_name);
+        let too_long: String = "А".repeat(49);
+        assert!(world.update_manager_name(too_long).is_err());
+
+        // P9: advance_to_next_season must reject mid-season rollover while user fixtures remain
+        assert!(world.next_user_fixture().is_some());
+        let mid_err = world.advance_to_next_season();
+        assert!(
+            mid_err.is_err(),
+            "mid-season advance_to_next_season must be rejected"
+        );
     }
 }

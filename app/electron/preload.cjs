@@ -16,3 +16,13 @@ contextBridge.exposeInMainWorld('ofmCloud', {
   listSaves: () => ipcRenderer.invoke('ofm-cloud:list-saves'),
   downloadSave: (payload) => ipcRenderer.invoke('ofm-cloud:download-save', payload),
 });
+
+contextBridge.exposeInMainWorld('ofmBridge', {
+  setCareerState: (state) => ipcRenderer.invoke('ofm-bridge:set-career-state', state),
+  getConnection: () => ipcRenderer.invoke('ofm-bridge:get-connection'),
+  onEngineRestarted: (callback) => {
+    const handler = (_event, info) => callback(info);
+    ipcRenderer.on('ofm-bridge:restarted', handler);
+    return () => ipcRenderer.removeListener('ofm-bridge:restarted', handler);
+  },
+});

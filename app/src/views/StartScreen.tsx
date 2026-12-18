@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Play, FolderOpen, RefreshCw, Database, HardDrive, Cloud, Settings, User } from 'lucide-react';
-import { BRIDGE_PORT, rpc, formatMoney } from '../api';
+import { getBridgePort, rpc, formatMoney } from '../api';
 import type { CloudSaveSlot, CloudStatus, ClubSummary, CompetitionInfo, DashboardData, SaveSlot, UserPrefs } from '../types';
 import { cloudErrorMessage, isSignedOutError } from '../cloudErrors';
 import { ClubCrest } from '../components/ClubCrest';
@@ -22,14 +22,16 @@ interface PackReport {
 interface StartScreenProps {
   prefs: UserPrefs;
   cloudStatus: CloudStatus | null;
+  bridgeEpoch?: number;
   onCloudStatusChange: (next: CloudStatus) => void;
   onOpenPreferences: () => void;
-  onEnterCareer: (dash: DashboardData, packId?: string) => void;
+  onEnterCareer: (dash: DashboardData, packId?: string, slotName?: string) => void;
 }
 
 export const StartScreen: React.FC<StartScreenProps> = ({
   prefs,
   cloudStatus,
+  bridgeEpoch = 0,
   onCloudStatusChange,
   onOpenPreferences,
   onEnterCareer,
@@ -90,7 +92,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           .catch(() => {});
       }
     } catch (e: any) {
-      setError(e?.message || `Unable to connect to Rust ofm-bridge on 127.0.0.1:${BRIDGE_PORT}`);
+      setError(e?.message || `Unable to connect to Rust ofm-bridge on 127.0.0.1:${getBridgePort()}`);
     } finally {
       setLoading(false);
     }
@@ -98,7 +100,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [bridgeEpoch]);
 
   useEffect(() => {
     setSaveSource(prefs.defaultSaveStorage);
@@ -141,7 +143,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     setError('');
     try {
       const dash = await rpc<DashboardData>('load_career', { slot_name: slot });
-      onEnterCareer(dash);
+      onEnterCareer(dash, undefined, slot);
     } catch (e: any) {
       setError(e?.message || 'Failed to load save');
       setLaunching(false);
@@ -224,7 +226,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         });
       }
       const dash = await rpc<DashboardData>('load_career', { slot_name: dl.slot_name });
-      onEnterCareer(dash);
+      onEnterCareer(dash, undefined, dl.slot_name);
     } catch (e) {
       setCloudError(cloudErrorMessage(e, 'Could not download and load this Google Drive save.'));
       if (isSignedOutError(e)) {

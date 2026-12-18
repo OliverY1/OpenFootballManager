@@ -1,13 +1,16 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const { spawn } = require('child_process');
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const gdrive = require('./gdrive.cjs');
 
-const parsedPort = parseInt(process.env.OFM_BRIDGE_PORT || '47890', 10);
-const BRIDGE_PORT =
-  Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535 ? parsedPort : 47890;
+const envPortRaw = process.env.OFM_BRIDGE_PORT ? parseInt(process.env.OFM_BRIDGE_PORT, 10) : NaN;
+// Default to port 0 (OS-assigned ephemeral port) so we never collide with or reuse a foreign process.
+// Honor explicit OFM_BRIDGE_PORT when provided (e.g., dev scripts or CI smoke tests).
+const REQUESTED_BRIDGE_PORT =
+  Number.isInteger(envPortRaw) && envPortRaw >= 1024 && envPortRaw <= 65535 ? envPortRaw : 0;
 const DEV_REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 app.setName('Open Football Manager');
@@ -23,7 +26,14 @@ function getSavesDir() {
 }
 
 let bridgeProcess = null;
+let bridgePort = null;
+let bridgeToken = null;
 let mainWindow = null;
+let isShuttingDown = false;
+let quitSaveComplete = false;
+let restartDialogOpen = false;
+let activeSlotName = null;
+let activeInMatch = false;
 
 function killBridge() {
   if (bridgeProcess && !bridgeProcess.killed) {
@@ -53,9 +63,13 @@ function findBridgeBinary() {
   return null;
 }
 
-function checkBridgeHealth() {
+function checkBridgeHealth(port) {
   return new Promise((resolve) => {
-    const req = http.get(`http://127.0.0.1:${BRIDGE_PORT}/health`, (res) => {
+    if (!port) {
+      resolve(false);
+      return;
+    }
+    const req = http.get(`http://127.0.0.1:${port}/health`, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
         resolve(false);
@@ -76,16 +90,64 @@ function checkBridgeHealth() {
       });
     });
     req.on('error', () => resolve(false));
-    req.setTimeout(400, () => {
+    req.setTimeout(500, () => {
       req.destroy();
       resolve(false);
     });
   });
 }
 
-async function ensureBridgeRunning() {
-  if (await checkBridgeHealth()) return true;
+/** Sends an authenticated JSON-RPC call directly to our supervised ofm-bridge process. */
+function bridgeRpcFromMain(method, params = {}, timeoutMs = 2500) {
+  return new Promise((resolve) => {
+    if (!bridgePort || !bridgeProcess || bridgeProcess.killed) {
+      resolve(false);
+      return;
+    }
+    const payload = JSON.stringify({ id: 999999, method, params });
+    const headers = {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(payload),
+    };
+    if (bridgeToken) {
+      headers['X-OFM-Token'] = bridgeToken;
+    }
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: bridgePort,
+        path: '/rpc',
+        method: 'POST',
+        headers,
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode === 200);
+      }
+    );
+    req.on('error', () => resolve(false));
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.write(payload);
+    req.end();
+  });
+}
 
+async function saveActiveCareerBeforeExit() {
+  if (!activeSlotName || !bridgePort || !bridgeProcess || bridgeProcess.killed) {
+    return;
+  }
+  await bridgeRpcFromMain('save_career', { slot_name: activeSlotName }, 2500);
+}
+
+/**
+ * Always spawns a fresh, private `ofm-bridge` instance owned by this Electron process
+ * with a unique 256-bit launch token and OS-assigned ephemeral port (unless OFM_BRIDGE_PORT is set).
+ */
+async function startOwnedBridge() {
+  killBridge();
   const bin = findBridgeBinary();
   if (!bin) {
     console.error('Compiled Rust binary ofm-bridge not found. Run ./scripts/build.sh first.');
@@ -94,12 +156,22 @@ async function ensureBridgeRunning() {
 
   const dataDir = getDataDir();
   const savesDir = getSavesDir();
+  const freshToken = crypto.randomBytes(32).toString('hex');
+  bridgeToken = freshToken;
+  bridgePort = null;
+
   let spawnFailed = false;
-  bridgeProcess = spawn(
+  let stdoutBuf = '';
+  let resolveReadyPort = null;
+  const readyPortPromise = new Promise((resolve) => {
+    resolveReadyPort = resolve;
+  });
+
+  const child = spawn(
     bin,
     [
       '--port',
-      String(BRIDGE_PORT),
+      String(REQUESTED_BRIDGE_PORT),
       '--data-dir',
       dataDir,
       '--saves-dir',
@@ -107,40 +179,125 @@ async function ensureBridgeRunning() {
     ],
     {
       cwd: savesDir,
+      env: {
+        ...process.env,
+        OFM_BRIDGE_TOKEN: freshToken,
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
       // Keep Windows from opening a console window for the engine process.
       windowsHide: true,
     }
   );
+  bridgeProcess = child;
 
-  bridgeProcess.on('error', (err) => {
+  child.on('error', (err) => {
     spawnFailed = true;
     console.error(`[ofm-bridge spawn error] ${err.message}`);
+    if (resolveReadyPort) {
+      resolveReadyPort(null);
+      resolveReadyPort = null;
+    }
   });
-  bridgeProcess.on('exit', (code, signal) => {
-    if (code !== 0 && signal !== 'SIGTERM') {
-      console.error(`[ofm-bridge exited] code=${code} signal=${signal}`);
+
+  child.stdout.on('data', (d) => {
+    const text = d.toString();
+    process.stdout.write(`[ofm-bridge] ${text}`);
+    if (resolveReadyPort) {
+      stdoutBuf += text;
+      const m = stdoutBuf.match(/OFM_BRIDGE_READY\s+port=(\d+)/);
+      if (m) {
+        const parsed = parseInt(m[1], 10);
+        resolveReadyPort(Number.isInteger(parsed) && parsed > 0 ? parsed : null);
+        resolveReadyPort = null;
+      }
+    }
+  });
+
+  child.stderr.on('data', (d) => process.stderr.write(`[ofm-bridge err] ${d}`));
+
+  child.on('exit', (code, signal) => {
+    if (resolveReadyPort) {
+      resolveReadyPort(null);
+      resolveReadyPort = null;
+    }
+    if (bridgeProcess !== child) {
+      return; // stale process from an earlier restart
     }
     bridgeProcess = null;
+    if (isShuttingDown) {
+      return;
+    }
+    console.error(`[ofm-bridge unexpected exit] code=${code} signal=${signal}`);
+    handleUnexpectedBridgeExit();
   });
 
-  bridgeProcess.stdout.on('data', (d) => process.stdout.write(`[ofm-bridge] ${d}`));
-  bridgeProcess.stderr.on('data', (d) => process.stderr.write(`[ofm-bridge err] ${d}`));
+  const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 5000));
+  const detectedPort = await Promise.race([readyPortPromise, timeoutPromise]);
+  if (spawnFailed || !detectedPort) {
+    killBridge();
+    return false;
+  }
 
-  for (let i = 0; i < 50; i++) {
-    if (spawnFailed) return false;
-    if (await checkBridgeHealth()) return true;
+  bridgePort = detectedPort;
+  for (let i = 0; i < 30; i++) {
+    if (spawnFailed || bridgeProcess !== child) return false;
+    if (await checkBridgeHealth(bridgePort)) return true;
     await new Promise((r) => setTimeout(r, 100));
   }
   return false;
 }
 
+async function handleUnexpectedBridgeExit() {
+  if (isShuttingDown || restartDialogOpen || !mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  restartDialogOpen = true;
+  try {
+    const detail = activeSlotName
+      ? `Your last autosave ("${activeSlotName}") is safe. Would you like to restart the engine and reload your career?`
+      : 'Would you like to restart the simulation engine?';
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Open Football Manager — Engine Stopped',
+      message: 'The game engine stopped unexpectedly.',
+      detail,
+      buttons: ['Restart Engine', 'Quit'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) {
+      const ok = await startOwnedBridge();
+      if (ok && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('ofm-bridge:restarted', {
+          port: bridgePort,
+          token: bridgeToken,
+          slotName: activeSlotName,
+        });
+      } else {
+        dialog.showErrorBox(
+          'Open Football Manager — Restart Failed',
+          'Could not restart the local Rust simulation engine (ofm-bridge).'
+        );
+        isShuttingDown = true;
+        quitSaveComplete = true;
+        app.quit();
+      }
+    } else {
+      isShuttingDown = true;
+      quitSaveComplete = true;
+      app.quit();
+    }
+  } finally {
+    restartDialogOpen = false;
+  }
+}
+
 async function createWindow() {
-  const ready = await ensureBridgeRunning();
+  const ready = await startOwnedBridge();
   if (!ready) {
     dialog.showErrorBox(
       'Open Football Manager — Engine Unavailable',
-      `Could not start or reach the local Rust simulation engine (ofm-bridge) on 127.0.0.1:${BRIDGE_PORT}.\n\nRun ./scripts/build.sh or check whether another process is occupying port ${BRIDGE_PORT}.`
+      'Could not start the local Rust simulation engine (ofm-bridge).\n\nRun ./scripts/build.sh if running from source, or reinstall the application.'
     );
   }
 
@@ -160,15 +317,38 @@ async function createWindow() {
     },
   });
 
+  const query = {
+    bridgePort: String(bridgePort || 47890),
+    bridgeToken: bridgeToken || '',
+  };
+
   if (process.env.OFM_DEV_URL) {
     const devUrl = new URL(process.env.OFM_DEV_URL);
-    devUrl.searchParams.set('bridgePort', String(BRIDGE_PORT));
+    devUrl.searchParams.set('bridgePort', query.bridgePort);
+    devUrl.searchParams.set('bridgeToken', query.bridgeToken);
     await mainWindow.loadURL(devUrl.toString());
   } else {
-    await mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), {
-      query: { bridgePort: String(BRIDGE_PORT) },
-    });
+    await mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { query });
   }
+
+  // P2: Save active career cleanly before closing the window
+  mainWindow.on('close', (e) => {
+    if (quitSaveComplete) return;
+    e.preventDefault();
+    isShuttingDown = true;
+    saveActiveCareerBeforeExit()
+      .catch(() => {})
+      .finally(() => {
+        quitSaveComplete = true;
+        killBridge();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.destroy();
+        }
+        if (process.platform !== 'darwin') {
+          app.quit();
+        }
+      });
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -195,6 +375,18 @@ if (!gotSingleLock) {
         mainWindow.focus();
       }
     };
+
+    ipcMain.handle('ofm-bridge:set-career-state', (_ev, payload) => {
+      const p = payload || {};
+      activeSlotName = typeof p.slotName === 'string' && p.slotName.trim() ? p.slotName.trim() : null;
+      activeInMatch = Boolean(p.inMatch);
+      return { ok: true, inMatch: activeInMatch };
+    });
+    ipcMain.handle('ofm-bridge:get-connection', () => ({
+      port: bridgePort,
+      token: bridgeToken,
+    }));
+
     ipcMain.handle('ofm-prefs:get', () => gdrive.getPrefs(savesDir));
     ipcMain.handle('ofm-prefs:save', (_ev, prefs) => gdrive.savePrefs(savesDir, prefs || {}));
     ipcMain.handle('ofm-cloud:status', () => gdrive.getStatus(savesDir));
@@ -232,21 +424,39 @@ if (!gotSingleLock) {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
+      isShuttingDown = false;
+      quitSaveComplete = false;
       createWindow();
     }
   });
 
   app.on('window-all-closed', () => {
+    isShuttingDown = true;
     killBridge();
     if (process.platform !== 'darwin') app.quit();
   });
 
-  app.on('before-quit', () => {
-    killBridge();
+  app.on('before-quit', (e) => {
+    if (quitSaveComplete) {
+      isShuttingDown = true;
+      killBridge();
+      return;
+    }
+    e.preventDefault();
+    isShuttingDown = true;
+    saveActiveCareerBeforeExit()
+      .catch(() => {})
+      .finally(() => {
+        quitSaveComplete = true;
+        killBridge();
+        app.quit();
+      });
   });
 
   for (const sig of ['SIGINT', 'SIGTERM']) {
     process.on(sig, () => {
+      isShuttingDown = true;
+      quitSaveComplete = true;
       killBridge();
       app.quit();
     });

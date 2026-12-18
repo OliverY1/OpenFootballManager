@@ -184,6 +184,12 @@ pub struct PlayerSeasonStats {
     pub red_cards: u32,
     pub rating_sum: f32,
     pub rating_count: u32,
+    #[serde(default)]
+    pub league_appearances: u32,
+    #[serde(default)]
+    pub league_goals: u32,
+    #[serde(default)]
+    pub league_assists: u32,
 }
 
 impl PlayerSeasonStats {
@@ -235,6 +241,10 @@ pub struct Player {
     pub injury_days_remaining: u32,
     pub active_injury: Option<String>,
     pub injury_history: Vec<InjuryRecord>,
+    #[serde(default)]
+    pub suspended_matches: u8,
+    #[serde(default)]
+    pub seasons_unattached: u8,
     pub season_stats: PlayerSeasonStats,
     pub career_history: Vec<CareerHistoryEntry>,
 }
@@ -257,7 +267,7 @@ impl Player {
     }
 
     pub fn is_available(&self) -> bool {
-        self.injury_days_remaining == 0
+        self.injury_days_remaining == 0 && self.suspended_matches == 0
     }
 
     /// Position-weighted current ability summary (1–200 scale) for UI, scouting,

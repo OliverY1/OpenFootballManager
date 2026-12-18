@@ -179,6 +179,8 @@ pub fn generate_youth_intake_for_club(
             injury_days_remaining: 0,
             active_injury: None,
             injury_history: Vec::new(),
+            suspended_matches: 0,
+            seasons_unattached: 0,
             season_stats: PlayerSeasonStats::default(),
             career_history: Vec::new(),
         });

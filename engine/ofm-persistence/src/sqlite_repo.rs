@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const SCHEMA_VERSION: &str = "1";
 
 #[derive(Debug, Error)]
@@ -18,6 +19,8 @@ pub enum SaveError {
     Json(#[from] serde_json::Error),
     #[error("Save file corrupted or missing snapshot")]
     Corrupted,
+    #[error("This save was created by a newer version of Open Football Manager (schema v{found}; this build supports up to v{supported}). Please update the game to load it.")]
+    UnsupportedSchemaVersion { found: u32, supported: u32 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +93,37 @@ pub fn sanitize_slot_name(name: &str) -> String {
 
 pub fn save_slot_path(saves_dir: &Path, slot_name: &str) -> PathBuf {
     saves_dir.join(format!("{}.db", sanitize_slot_name(slot_name)))
+}
+
+/// Resolves an existing save file path safely without path traversal.
+/// Checks the canonical sanitized path first, then falls back to an exact single-component
+/// filename stem (e.g., user-renamed `my career (1).db`) if present inside `saves_dir`.
+fn resolve_existing_slot_path(saves_dir: &Path, slot_name: &str) -> Option<PathBuf> {
+    let sanitized = save_slot_path(saves_dir, slot_name);
+    if sanitized.exists() {
+        return Some(sanitized);
+    }
+    let trimmed = slot_name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+    {
+        return None;
+    }
+    let candidate_file = format!("{trimmed}.db");
+    let mut comps = Path::new(&candidate_file).components();
+    if matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
+        let exact = saves_dir.join(candidate_file);
+        if exact.is_file() {
+            return Some(exact);
+        }
+    }
+    None
 }
 
 /// Rotates up to 3 rolling backup snapshots (`.bak1`, `.bak2`, `.bak3`) before overwriting
@@ -219,11 +253,27 @@ pub fn save_career(saves_dir: &Path, slot_name: &str, world: &WorldState) -> Res
 }
 
 pub fn load_career(saves_dir: &Path, slot_name: &str) -> Result<WorldState, SaveError> {
-    let db_path = save_slot_path(saves_dir, slot_name);
-    if !db_path.exists() {
-        return Err(SaveError::Corrupted);
-    }
+    let db_path = resolve_existing_slot_path(saves_dir, slot_name).ok_or(SaveError::Corrupted)?;
     let conn = Connection::open(&db_path)?;
+
+    // P8: Validate schema_version before deserializing snapshot
+    if let Ok(raw_ver) = conn.query_row(
+        "SELECT value FROM save_meta WHERE key = 'schema_version'",
+        [],
+        |row| row.get::<_, String>(0),
+    ) {
+        let trimmed = raw_ver.trim();
+        if !trimmed.is_empty() {
+            let parsed = trimmed.parse::<u32>().map_err(|_| SaveError::Corrupted)?;
+            if parsed > CURRENT_SCHEMA_VERSION {
+                return Err(SaveError::UnsupportedSchemaVersion {
+                    found: parsed,
+                    supported: CURRENT_SCHEMA_VERSION,
+                });
+            }
+        }
+    }
+
     let world_json: String = conn
         .query_row(
             "SELECT world_json FROM world_snapshots WHERE id = 1",
@@ -246,7 +296,25 @@ pub fn list_saves(saves_dir: &Path) -> Result<Vec<SaveSlotInfo>, SaveError> {
         if path.extension().and_then(|s| s.to_str()) != Some("db") {
             continue;
         }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        // Only list files that resolve_existing_slot_path can safely open
+        if resolve_existing_slot_path(saves_dir, stem).is_none() {
+            continue;
+        }
         if let Ok(conn) = Connection::open(&path) {
+            // Skip stray/corrupt .db files that do not contain a valid snapshot table row
+            let has_snapshot: bool = conn
+                .query_row(
+                    "SELECT 1 FROM world_snapshots WHERE id = 1 LIMIT 1",
+                    [],
+                    |_| Ok(true),
+                )
+                .unwrap_or(false);
+            if !has_snapshot {
+                continue;
+            }
             let get_meta = |key: &str| -> String {
                 conn.query_row(
                     "SELECT value FROM save_meta WHERE key = ?1",
@@ -255,13 +323,8 @@ pub fn list_saves(saves_dir: &Path) -> Result<Vec<SaveSlotInfo>, SaveError> {
                 )
                 .unwrap_or_default()
             };
-            let slot_name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("save")
-                .to_string();
             out.push(SaveSlotInfo {
-                slot_name,
+                slot_name: stem.to_string(),
                 path: path.to_string_lossy().to_string(),
                 user_club_name: get_meta("user_club_name"),
                 current_date: get_meta("current_date"),
@@ -315,6 +378,42 @@ mod tests {
             .unwrap();
         let bak_world: WorldState = serde_json::from_str(&bak_json).unwrap();
         assert_eq!(bak_world.seed, world.seed);
+
+        // P6: User-renamed save file with spaces/parentheses is listed AND loadable,
+        // while a stray empty .db without world_snapshots is not listed.
+        let spaced = tmp_dir.join("my career (1).db");
+        fs::copy(save_slot_path(&tmp_dir, "test_slot"), &spaced).unwrap();
+        let stray = tmp_dir.join("not_a_save.db");
+        let _stray_conn = Connection::open(&stray).unwrap();
+        let saves_after = list_saves(&tmp_dir).unwrap();
+        assert!(saves_after.iter().any(|s| s.slot_name == "my career (1)"));
+        assert!(!saves_after.iter().any(|s| s.slot_name == "not_a_save"));
+        let loaded_spaced = load_career(&tmp_dir, "my career (1)").unwrap();
+        assert_eq!(loaded_spaced.seed, world.seed);
+
+        // P8: Future schema_version must be rejected with UnsupportedSchemaVersion
+        let future_path = save_slot_path(&tmp_dir, "future_save");
+        fs::copy(save_slot_path(&tmp_dir, "test_slot"), &future_path).unwrap();
+        {
+            let fconn = Connection::open(&future_path).unwrap();
+            fconn
+                .execute(
+                    "INSERT OR REPLACE INTO save_meta (key, value) VALUES ('schema_version', '99')",
+                    [],
+                )
+                .unwrap();
+        }
+        let err = load_career(&tmp_dir, "future_save").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                SaveError::UnsupportedSchemaVersion {
+                    found: 99,
+                    supported: CURRENT_SCHEMA_VERSION
+                }
+            ),
+            "expected UnsupportedSchemaVersion, got: {err}"
+        );
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

@@ -546,7 +546,7 @@ fn run_soak(seasons_n: u32, pack_path: &Path, base_seed: u64) {
         let season_num = world.competition.current_season;
         eprintln!("[ofm-cli] Soak testing Season {} ({}/{})...", season_num, s_idx + 1, seasons_n);
         let summary = world
-            .advance_to_next_season()
+            .simulate_entire_season_and_advance()
             .expect("Season simulation & rollover failed during soak test");
 
         let year = world.current_year();

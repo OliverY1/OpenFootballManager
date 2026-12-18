@@ -543,6 +543,7 @@ impl MatchEngine {
         fresh.oop_base_x = oop_base_x;
         fresh.oop_base_y = oop_base_y;
         fresh.matchday_form = sub_form;
+        fresh.started = false;
         fresh.entered_minute = minute;
         fresh.stamina = fresh.player.condition.clamp(0.45, 1.0);
         self.players[out_idx] = fresh;
@@ -621,6 +622,7 @@ impl MatchEngine {
                 player_name: p.player.name.clone(),
                 team: p.team,
                 position: p.player.position,
+                started: p.started,
                 minutes_played: end_min.saturating_sub(p.entered_minute).max(1),
             });
         }
@@ -631,6 +633,7 @@ impl MatchEngine {
                 player_name: p.player.name.clone(),
                 team: p.team,
                 position: p.player.position,
+                started: p.started,
                 minutes_played: end_min.saturating_sub(p.entered_minute).max(1),
             });
         }
@@ -1841,10 +1844,66 @@ impl MatchEngine {
                 Some(def_name.clone()),
                 owner_pos,
                 MatchEventKind::Foul {
-                    fouled_player_id: Some(att_id),
+                    fouled_player_id: Some(att_id.clone()),
                 },
                 format!("Foul by {} on {}.", def_name, att_name),
             );
+
+            // S8: Fatigue-sensitive in-match contact injury risk
+            if !self.players[owner_idx].injured {
+                let fatigue = (1.0 - self.players[owner_idx].stamina).clamp(0.0, 1.0);
+                let inj_prob = (0.0045 + fatigue * 0.012).clamp(0.004, 0.022);
+                if self.rng.chance(inj_prob) {
+                    let minor = self.rng.chance(0.65);
+                    self.players[owner_idx].injured = true;
+                    self.players[owner_idx].stamina =
+                        (self.players[owner_idx].stamina * if minor { 0.72 } else { 0.45 }).max(0.20);
+                    let commentary = if minor {
+                        format!("{} takes a knock from the challenge and is limping slightly.", att_name)
+                    } else {
+                        format!("INJURY! {} goes down injured after the challenge and cannot continue!", att_name)
+                    };
+                    self.push_event(
+                        owner_team,
+                        Some(att_id.clone()),
+                        Some(att_name.clone()),
+                        owner_pos,
+                        MatchEventKind::Injury { minor },
+                        commentary,
+                    );
+                    if !minor {
+                        // Force an immediate replacement if a substitute is available; otherwise play on without them
+                        let target_pos = self.players[owner_idx].player.position;
+                        let subs_used = match owner_team {
+                            TeamSide::Home => self.home_subs_used,
+                            TeamSide::Away => self.away_subs_used,
+                        };
+                        let best_sub_id = if subs_used < 5 {
+                            let bench = match owner_team {
+                                TeamSide::Home => &self.home_bench,
+                                TeamSide::Away => &self.away_bench,
+                            };
+                            bench
+                                .iter()
+                                .max_by(|a, b| {
+                                    let sa = a.position_familiarity(target_pos) * 100.0 + a.current_ability() as f32 * 0.4;
+                                    let sb = b.position_familiarity(target_pos) * 100.0 + b.current_ability() as f32 * 0.4;
+                                    sa.total_cmp(&sb)
+                                })
+                                .map(|p| p.id.clone())
+                        } else {
+                            None
+                        };
+                        if let Some(sub_id) = best_sub_id {
+                            let _ = self.make_substitution(owner_team, &att_id, &sub_id);
+                        } else {
+                            let exit_min = self.match_minute();
+                            self.players[owner_idx].is_on_pitch = false;
+                            self.players[owner_idx].exited_minute = Some(exit_min);
+                        }
+                    }
+                }
+            }
 
             // Card evaluation scaled fairly by referee card strictness
             let yellow_chance = ((0.17 + if in_box { 0.09 } else { 0.0 } - temp * 0.04) * self.referee.card_strictness)
@@ -2965,6 +3024,8 @@ mod tests {
             injury_days_remaining: 0,
             active_injury: None,
             injury_history: vec![],
+            suspended_matches: 0,
+            seasons_unattached: 0,
             season_stats: PlayerSeasonStats::default(),
             career_history: vec![],
         }

@@ -555,12 +555,26 @@ def main():
             }
             clubs.append(club_obj)
 
+            club_players = []
             for pos, shirt_num, is_starter in SQUAD_TEMPLATE:
                 pid = f"p_{player_counter:04d}"
                 player_counter += 1
-                players.append(
-                    generate_player(rng, pid, cid, name, pos, shirt_num, is_starter, tier_ca, used_names)
-                )
+                p_obj = generate_player(rng, pid, cid, name, pos, shirt_num, is_starter, tier_ca, used_names)
+                club_players.append(p_obj)
+                players.append(p_obj)
+
+            # S4 & S7: Set starting wage budget to ~114% of actual squad wage bill
+            # and calibrate starting revenue streams so wages are ~64-67% of annual revenue.
+            actual_bill = sum(p["contract"]["weekly_wage"] for p in club_players)
+            club_obj["finances"]["wage_budget_weekly"] = int(round((actual_bill * 1.14) / 5_000.0) * 5_000)
+            est_gate = int(cap * 0.85 * (28 if is_t1 else 16) * 15)
+            target_total_rev = int((actual_bill * 52) / (0.64 if is_t1 else 0.67))
+            non_gate_rev = max(8_000_000, target_total_rev - est_gate)
+            st_rev = min(int(cap * (240 if is_t1 else 150)), int(non_gate_rev * 0.22))
+            rem_rev = max(2_000_000, non_gate_rev - st_rev)
+            club_obj["finances"]["season_ticket_revenue"] = st_rev
+            club_obj["finances"]["broadcast_revenue"] = int(rem_rev * (0.66 if is_t1 else 0.62))
+            club_obj["finances"]["commercial_revenue"] = rem_rev - club_obj["finances"]["broadcast_revenue"]
 
     # Add 24 free agents across positions for transfer market liquidity
     free_positions = ["GK", "GK", "LB", "LB", "CB", "CB", "CB", "RB", "RB",

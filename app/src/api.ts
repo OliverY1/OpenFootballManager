@@ -9,15 +9,42 @@ function resolveBridgePort(): number {
   return 47890;
 }
 
-export const BRIDGE_PORT = resolveBridgePort();
-const BRIDGE_URL = `http://127.0.0.1:${BRIDGE_PORT}/rpc`;
+function resolveBridgeToken(): string {
+  if (typeof window !== 'undefined') {
+    return (new URLSearchParams(window.location.search).get('bridgeToken') || '').trim();
+  }
+  return '';
+}
+
+let currentBridgePort = resolveBridgePort();
+let currentBridgeToken = resolveBridgeToken();
 let reqCounter = 1;
+
+export function getBridgePort(): number {
+  return currentBridgePort;
+}
+
+export function setBridgeConnection(port: number, token: string): void {
+  if (Number.isInteger(port) && port >= 1024 && port <= 65535) {
+    currentBridgePort = port;
+  }
+  currentBridgeToken = (token || '').trim();
+}
+
+export function sanitizeSlotName(raw: string): string {
+  const cleaned = (raw || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return cleaned.length > 0 ? cleaned : 'career_save';
+}
 
 export async function rpc<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   const id = reqCounter++;
-  const res = await fetch(BRIDGE_URL, {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (currentBridgeToken) {
+    headers['X-OFM-Token'] = currentBridgeToken;
+  }
+  const res = await fetch(`http://127.0.0.1:${currentBridgePort}/rpc`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ id, method, params }),
   });
   if (!res.ok) {

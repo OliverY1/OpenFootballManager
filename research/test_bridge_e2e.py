@@ -10,12 +10,15 @@ Tests the complete v0.1.0 Definition of Done loop:
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -233,6 +236,148 @@ def main():
         client.close()
         print("ALL BRIDGE END-TO-END CAREER & LIVE MATCH TESTS PASSED!")
     finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+        shutil.rmtree(tmp_saves, ignore_errors=True)
+
+    run_v101_security_and_stability_tests()
+
+
+def http_post(port: int, body: bytes, headers: dict):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/rpc",
+        data=body,
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, dict(resp.headers.items()), resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers.items()), e.read().decode("utf-8")
+
+
+def run_v101_security_and_stability_tests():
+    """Verifies v1.0.1 P3 (token + no wildcard CORS), P4 (--port 0), P5 (non-blocking),
+    P6 (canonical slot_name), P7 (Unicode manager name), and P9 (mid-season advance rejection)."""
+    tmp_saves = Path(tempfile.mkdtemp(prefix="ofm_v101_saves_"))
+    token = "test_secret_token_v101_9f8e7d6c"
+    proc = subprocess.Popen(
+        [
+            str(find_bridge()),
+            "--port", "0",
+            "--token", token,
+            "--data-dir", str(REPO_ROOT / "data"),
+            "--saves-dir", str(tmp_saves),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    idle_sock = None
+    try:
+        ready = proc.stdout.readline().strip()
+        m = re.match(r"^OFM_BRIDGE_READY\s+port=(\d+)$", ready)
+        assert m, f"Expected dynamic OFM_BRIDGE_READY port=N, got: {ready}"
+        port = int(m.group(1))
+        assert port > 0
+
+        # P3a: Missing token -> 401 and no Access-Control-Allow-Origin
+        status, hdrs, _ = http_post(
+            port,
+            json.dumps({"id": 1, "method": "ping", "params": {}}).encode(),
+            {"Content-Type": "application/json"},
+        )
+        assert status == 401, f"Expected 401 without token, got {status}"
+        assert "Access-Control-Allow-Origin" not in hdrs
+
+        # P3b: Cross-origin text/plain POST from arbitrary website -> 401 and no CORS header
+        status, hdrs, _ = http_post(
+            port,
+            json.dumps({"id": 2, "method": "ping", "params": {}}).encode(),
+            {"Content-Type": "text/plain", "Origin": "https://evil.example"},
+        )
+        assert status == 401, f"Expected 401 on cross-origin text/plain POST, got {status}"
+        assert "Access-Control-Allow-Origin" not in hdrs
+
+        # P3c: Wrong token -> 401
+        status, _, _ = http_post(
+            port,
+            json.dumps({"id": 3, "method": "ping", "params": {}}).encode(),
+            {"Content-Type": "application/json", "X-OFM-Token": "wrong_token"},
+        )
+        assert status == 401, f"Expected 401 on wrong token, got {status}"
+
+        # P5: Open an idle socket that sends nothing; authenticated HTTP RPC must NOT stall
+        idle_sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        t0 = time.monotonic()
+        status, _, body = http_post(
+            port,
+            json.dumps({"id": 4, "method": "ping", "params": {}}).encode(),
+            {"Content-Type": "application/json", "X-OFM-Token": token},
+        )
+        elapsed = time.monotonic() - t0
+        assert status == 200 and json.loads(body)["result"]["status"] == "ok"
+        assert elapsed < 0.75, f"Idle socket stalled bridge for {elapsed:.2f}s!"
+
+        # P7: Unicode manager name > 48 bytes but <= 48 chars must be preserved
+        cyrillic = "Александр Владимирович Соколов"
+        status, _, body = http_post(
+            port,
+            json.dumps({
+                "id": 5,
+                "method": "new_career",
+                "params": {
+                    "pack_id": "default_world",
+                    "club_id": "club_nordhaven",
+                    "seed": 20260808,
+                    "manager_name": cyrillic,
+                },
+            }).encode(),
+            {"Content-Type": "application/json", "X-OFM-Token": token},
+        )
+        assert status == 200
+        status, _, body = http_post(
+            port,
+            json.dumps({"id": 6, "method": "get_career_overview", "params": {}}).encode(),
+            {"Content-Type": "application/json", "X-OFM-Token": token},
+        )
+        assert status == 200
+        assert json.loads(body)["result"]["manager"]["name"] == cyrillic
+
+        # P9: Mid-season advance_season must be rejected with an error
+        status, _, body = http_post(
+            port,
+            json.dumps({"id": 7, "method": "advance_season", "params": {}}).encode(),
+            {"Content-Type": "application/json", "X-OFM-Token": token},
+        )
+        assert status == 200
+        parsed = json.loads(body)
+        assert parsed.get("error") is not None, "Expected mid-season advance_season to return an error"
+
+        # P6: Save returns canonical sanitized slot_name and reloads cleanly
+        status, _, body = http_post(
+            port,
+            json.dumps({"id": 8, "method": "save_career", "params": {"slot_name": "My Career (1)!"}}).encode(),
+            {"Content-Type": "application/json", "X-OFM-Token": token},
+        )
+        assert status == 200
+        save_res = json.loads(body)["result"]
+        assert save_res["slot_name"] == "My_Career__1__"
+        status, _, body = http_post(
+            port,
+            json.dumps({"id": 9, "method": "load_career", "params": {"slot_name": save_res["slot_name"]}}).encode(),
+            {"Content-Type": "application/json", "X-OFM-Token": token},
+        )
+        assert status == 200 and json.loads(body).get("error") is None
+
+        print("ALL v1.0.1 BRIDGE SECURITY, CONCURRENCY & STABILITY TESTS PASSED!")
+    finally:
+        if idle_sock is not None:
+            try:
+                idle_sock.close()
+            except Exception:
+                pass
         proc.terminate()
         proc.wait(timeout=5)
         shutil.rmtree(tmp_saves, ignore_errors=True)

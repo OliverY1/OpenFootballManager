@@ -22,6 +22,8 @@ pub struct PlayerMedicalReport {
     pub risk_level: InjuryRiskLevel,
     pub active_injury: Option<String>,
     pub injury_days_remaining: u32,
+    #[serde(default)]
+    pub suspended_matches: u8,
     pub is_rested: bool,
     pub past_injuries_count: usize,
     pub recommendation: String,
@@ -113,6 +115,7 @@ pub fn assess_player_medical(
         risk_level,
         active_injury: player.active_injury.clone(),
         injury_days_remaining: player.injury_days_remaining,
+        suspended_matches: player.suspended_matches,
         is_rested,
         past_injuries_count: player.injury_history.len(),
         recommendation,

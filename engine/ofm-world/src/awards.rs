@@ -78,15 +78,37 @@ pub fn compute_season_awards(
             .unwrap_or_else(|| "Free Agent".to_string())
     };
 
-    // 1. Golden Boot (most goals; tie-break assists, average rating)
+    // S17: League awards use league-only tallies (falling back cleanly for pre-v1.1 saves)
+    let lg_goals = |p: &Player| -> u32 {
+        if p.season_stats.league_appearances > 0 {
+            p.season_stats.league_goals
+        } else {
+            p.season_stats.goals
+        }
+    };
+    let lg_assists = |p: &Player| -> u32 {
+        if p.season_stats.league_appearances > 0 {
+            p.season_stats.league_assists
+        } else {
+            p.season_stats.assists
+        }
+    };
+    let lg_apps = |p: &Player| -> u32 {
+        if p.season_stats.league_appearances > 0 {
+            p.season_stats.league_appearances
+        } else {
+            p.season_stats.appearances
+        }
+    };
+
+    // 1. Golden Boot (most league goals; tie-break league assists, average rating)
     let golden_boot = comp_players
         .iter()
         .copied()
         .max_by(|a, b| {
-            a.season_stats
-                .goals
-                .cmp(&b.season_stats.goals)
-                .then_with(|| a.season_stats.assists.cmp(&b.season_stats.assists))
+            lg_goals(a)
+                .cmp(&lg_goals(b))
+                .then_with(|| lg_assists(a).cmp(&lg_assists(b)))
                 .then_with(|| {
                     a.season_stats
                         .average_rating()
@@ -101,21 +123,20 @@ pub fn compute_season_awards(
             club_name: club_name_of(p),
             position: p.position.short_label().to_string(),
             metric_label: format!(
-                "{} goals ({} apps, {:.2} xG)",
-                p.season_stats.goals, p.season_stats.appearances, p.season_stats.xg
+                "{} league goals ({} apps, {:.2} xG)",
+                lg_goals(p), lg_apps(p), p.season_stats.xg
             ),
         });
 
-    // 2. Playmaker Award (most assists; tie-break key passes, goals)
+    // 2. Playmaker Award (most league assists; tie-break key passes, league goals)
     let playmaker = comp_players
         .iter()
         .copied()
         .max_by(|a, b| {
-            a.season_stats
-                .assists
-                .cmp(&b.season_stats.assists)
+            lg_assists(a)
+                .cmp(&lg_assists(b))
                 .then_with(|| a.season_stats.key_passes.cmp(&b.season_stats.key_passes))
-                .then_with(|| a.season_stats.goals.cmp(&b.season_stats.goals))
+                .then_with(|| lg_goals(a).cmp(&lg_goals(b)))
                 .then_with(|| b.name.cmp(&a.name))
         })
         .map(|p| AwardWinner {
@@ -125,8 +146,8 @@ pub fn compute_season_awards(
             club_name: club_name_of(p),
             position: p.position.short_label().to_string(),
             metric_label: format!(
-                "{} assists ({} key passes, {:.2} xA)",
-                p.season_stats.assists, p.season_stats.key_passes, p.season_stats.xa
+                "{} league assists ({} key passes, {:.2} xA)",
+                lg_assists(p), p.season_stats.key_passes, p.season_stats.xa
             ),
         });
 

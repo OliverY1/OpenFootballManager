@@ -20,7 +20,7 @@ These were verified and need no work:
 
 | Milestone | Theme | Why first | Size |
 |---|---|---|---|
-| **v1.0.1** | Don't lose progress, stay safe | Players can lose hours of progress, and any website can reach the engine | M |
+| **v1.0.1** | Don't lose progress, stay safe (**Implemented locally**) | Players can lose hours of progress, and any website can reach the engine | M |
 | **v1.1** | Season and economy correctness | The schedule, transfer market and economy break within 1–3 seasons | L |
 | **v1.2** | Match engine accuracy | The statistics screens show wrong numbers, and match realism is off | L |
 
@@ -28,7 +28,7 @@ Prerequisite for v1.0.1 (bridge items), v1.1 and v1.2: a Rust toolchain (`rustup
 
 ---
 
-## v1.0.1 — Don't lose progress, stay safe
+## v1.0.1 — Don't lose progress, stay safe (Implemented)
 
 ### Progress and saving
 

@@ -49,6 +49,8 @@ pub struct MatchPlayer {
     // Disciplinary & participation tracking
     pub yellow_cards: u8,
     pub sent_off: bool,
+    pub started: bool,
+    pub injured: bool,
     pub entered_minute: u32,
     pub exited_minute: Option<u32>,
     pub is_on_pitch: bool,
@@ -102,6 +104,8 @@ impl MatchPlayer {
             dive_cooldown: 0.0,
             yellow_cards: 0,
             sent_off: false,
+            started: true,
+            injured: false,
             entered_minute: 0,
             exited_minute: None,
             is_on_pitch: true,

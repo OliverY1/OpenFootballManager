@@ -2,8 +2,8 @@ use ofm_ai::run_ai_in_match_management;
 use ofm_core::{TeamSide};
 use ofm_match::{MatchEngine, TeamTalkKind};
 use ofm_persistence::{
-    create_world_from_pack, list_data_packs, list_saves, load_career, load_data_pack, save_career,
-    validate_data_pack,
+    create_world_from_pack, list_data_packs, list_saves, load_career, load_data_pack,
+    sanitize_slot_name, save_career, validate_data_pack,
 };
 use ofm_tactics::{Formation, PlayerRole, TeamTactics};
 use ofm_world::{
@@ -17,6 +17,9 @@ use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread;
 use std::time::Duration;
 
 #[derive(Deserialize)]
@@ -162,13 +165,15 @@ impl BridgeState {
                     .map_err(|e| e.to_string())?;
                 if let Some(mname) = params.get("manager_name").and_then(|v| v.as_str()) {
                     let trimmed = mname.trim();
-                    if trimmed.len() >= 2 && trimmed.len() <= 48 {
+                    let char_count = trimmed.chars().count();
+                    if (2..=48).contains(&char_count) {
                         world.manager_profile.name = trimmed.to_string();
                     }
                 }
                 if let Some(mnat) = params.get("manager_nationality").and_then(|v| v.as_str()) {
                     let trimmed = mnat.trim();
-                    if !trimmed.is_empty() && trimmed.len() <= 48 {
+                    let char_count = trimmed.chars().count();
+                    if !trimmed.is_empty() && char_count <= 48 {
                         world.manager_profile.nationality = trimmed.to_string();
                     }
                 }
@@ -191,8 +196,13 @@ impl BridgeState {
                     .get("slot_name")
                     .and_then(|v| v.as_str())
                     .unwrap_or("autosave");
-                let path = save_career(&self.saves_dir, slot, world).map_err(|e| e.to_string())?;
-                Ok(json!({ "saved": true, "path": path.to_string_lossy() }))
+                let canonical = sanitize_slot_name(slot);
+                let path = save_career(&self.saves_dir, &canonical, world).map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "saved": true,
+                    "slot_name": canonical,
+                    "path": path.to_string_lossy()
+                }))
             }
 
             "load_career" => {
@@ -1442,6 +1452,11 @@ impl BridgeState {
     }
 }
 
+struct EngineJob {
+    raw_json: String,
+    reply_tx: mpsc::SyncSender<String>,
+}
+
 fn dispatch_json(raw: &str, state: &mut BridgeState) -> RpcResponse {
     match serde_json::from_str::<RpcRequest>(raw) {
         Ok(req) => match state.handle(&req.method, req.params) {
@@ -1464,13 +1479,46 @@ fn dispatch_json(raw: &str, state: &mut BridgeState) -> RpcResponse {
     }
 }
 
-fn write_http_response(writer: &mut TcpStream, status: &str, body: &str) {
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn allowed_cors_origin(origin: Option<&str>) -> Option<&str> {
+    let raw = origin?.trim();
+    match raw {
+        "null" | "http://localhost:5173" | "http://127.0.0.1:5173" => Some(raw),
+        _ => None,
+    }
+}
+
+fn write_http_response(
+    writer: &mut TcpStream,
+    status: &str,
+    body: &str,
+    cors_origin: Option<&str>,
+) {
+    let cors_headers = match cors_origin {
+        Some(orig) => format!(
+            "Access-Control-Allow-Origin: {orig}\r\n\
+             Vary: Origin\r\n\
+             Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n\
+             Access-Control-Allow-Headers: Content-Type, X-OFM-Token\r\n"
+        ),
+        None => String::new(),
+    };
     let resp = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: application/json; charset=utf-8\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type\r\n\
+         {cors_headers}\
          Content-Length: {}\r\n\
          Connection: close\r\n\r\n{body}",
         body.len()
@@ -1480,10 +1528,21 @@ fn write_http_response(writer: &mut TcpStream, status: &str, body: &str) {
 }
 
 const MAX_HTTP_BODY_BYTES: usize = 10 * 1024 * 1024;
+const MAX_CONCURRENT_CONNS: usize = 64;
 
-fn handle_client(stream: TcpStream, state: &mut BridgeState) {
-    // Guard against idle browser preconnect sockets hanging the single-threaded accept loop
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+fn execute_on_engine(tx: &mpsc::Sender<EngineJob>, raw_json: String) -> Option<String> {
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    tx.send(EngineJob { raw_json, reply_tx }).ok()?;
+    reply_rx.recv().ok()
+}
+
+fn handle_client(
+    stream: TcpStream,
+    engine_tx: &mpsc::Sender<EngineJob>,
+    expected_token: Option<&str>,
+) {
+    // P5: Short initial read timeout so idle/non-HTTP sockets never stall the bridge
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let Ok(cloned) = stream.try_clone() else {
         return;
@@ -1500,12 +1559,14 @@ fn handle_client(stream: TcpStream, state: &mut BridgeState) {
         return;
     }
 
-    // Auto-detect HTTP/1.1 requests vs persistent raw TCP JSON-RPC streams!
     let is_http = trimmed.contains(" HTTP/");
     if is_http {
-        let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(15)));
         let mut content_length: usize = 0;
         let mut bad_content_length = false;
+        let mut origin_header: Option<String> = None;
+        let mut token_header: Option<String> = None;
+        let mut header_count = 0usize;
+
         loop {
             let mut hline = String::new();
             if reader.read_line(&mut hline).unwrap_or(0) == 0 {
@@ -1515,54 +1576,123 @@ fn handle_client(stream: TcpStream, state: &mut BridgeState) {
             if h.is_empty() {
                 break;
             }
+            header_count += 1;
+            if header_count > 128 {
+                write_http_response(&mut writer, "431 Request Header Fields Too Large", r#"{"error":"Too many headers"}"#, None);
+                return;
+            }
             if let Some((k, v)) = h.split_once(':') {
-                if k.trim().eq_ignore_ascii_case("content-length") {
-                    match v.trim().parse::<usize>() {
+                let key = k.trim();
+                let val = v.trim();
+                if key.eq_ignore_ascii_case("content-length") {
+                    match val.parse::<usize>() {
                         Ok(len) => content_length = len,
                         Err(_) => bad_content_length = true,
                     }
+                } else if key.eq_ignore_ascii_case("origin") {
+                    origin_header = Some(val.to_string());
+                } else if key.eq_ignore_ascii_case("x-ofm-token") {
+                    token_header = Some(val.to_string());
                 }
             }
         }
 
+        let cors_origin = allowed_cors_origin(origin_header.as_deref());
+
         if trimmed.starts_with("OPTIONS ") {
-            write_http_response(&mut writer, "204 No Content", "");
+            write_http_response(&mut writer, "204 No Content", "", cors_origin);
             return;
         }
         if trimmed.starts_with("GET ") {
-            let health = json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }).to_string();
-            write_http_response(&mut writer, "200 OK", &health);
+            let health = json!({
+                "status": "ok",
+                "version": env!("CARGO_PKG_VERSION"),
+                "auth_required": expected_token.is_some()
+            })
+            .to_string();
+            write_http_response(&mut writer, "200 OK", &health, cors_origin);
             return;
         }
         if !trimmed.starts_with("POST ") {
-            write_http_response(&mut writer, "405 Method Not Allowed", r#"{"error":"Method not allowed"}"#);
+            write_http_response(
+                &mut writer,
+                "405 Method Not Allowed",
+                r#"{"error":"Method not allowed"}"#,
+                None,
+            );
             return;
         }
+
+        // P3: Enforce shared launch token on all POST /rpc calls when configured
+        if let Some(required) = expected_token {
+            let authorized = token_header
+                .as_deref()
+                .map(|provided| constant_time_eq(provided, required))
+                .unwrap_or(false);
+            if !authorized {
+                write_http_response(
+                    &mut writer,
+                    "401 Unauthorized",
+                    r#"{"error":"Missing or invalid X-OFM-Token"}"#,
+                    None,
+                );
+                return;
+            }
+        }
+
         if bad_content_length {
-            write_http_response(&mut writer, "400 Bad Request", r#"{"error":"Invalid Content-Length"}"#);
+            write_http_response(
+                &mut writer,
+                "400 Bad Request",
+                r#"{"error":"Invalid Content-Length"}"#,
+                cors_origin,
+            );
             return;
         }
         if content_length > MAX_HTTP_BODY_BYTES {
-            write_http_response(&mut writer, "413 Payload Too Large", r#"{"error":"Payload exceeds 10 MiB limit"}"#);
+            write_http_response(
+                &mut writer,
+                "413 Payload Too Large",
+                r#"{"error":"Payload exceeds 10 MiB limit"}"#,
+                cors_origin,
+            );
             return;
         }
 
+        // Allow up to 5s to read large POST bodies once headers are validated
+        let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(5)));
         let mut body_buf = vec![0u8; content_length];
         if content_length > 0 && reader.read_exact(&mut body_buf).is_err() {
-            write_http_response(&mut writer, "400 Bad Request", r#"{"error":"Incomplete body"}"#);
+            write_http_response(
+                &mut writer,
+                "400 Bad Request",
+                r#"{"error":"Incomplete body"}"#,
+                cors_origin,
+            );
             return;
         }
-        let body_str = String::from_utf8_lossy(&body_buf);
-        let rpc_resp = dispatch_json(&body_str, state);
-        let encoded = serde_json::to_string(&rpc_resp).unwrap_or_else(|_| "{}".to_string());
-        write_http_response(&mut writer, "200 OK", &encoded);
+        let body_str = String::from_utf8_lossy(&body_buf).into_owned();
+        let encoded = execute_on_engine(engine_tx, body_str)
+            .unwrap_or_else(|| r#"{"id":0,"error":"Engine shutting down"}"#.to_string());
+        write_http_response(&mut writer, "200 OK", &encoded, cors_origin);
         return;
     }
 
-    // Raw newline-delimited TCP JSON-RPC mode (used by Godot 4 client & TCP tests)
-    let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(60)));
-    let first_resp = dispatch_json(trimmed, state);
-    if let Ok(encoded) = serde_json::to_string(&first_resp) {
+    // Raw newline-delimited TCP JSON-RPC mode is disabled whenever a token is configured
+    // so unauthenticated local sockets cannot bypass HTTP token auth.
+    if expected_token.is_some() {
+        write_http_response(
+            &mut writer,
+            "401 Unauthorized",
+            r#"{"error":"HTTP POST with X-OFM-Token required"}"#,
+            None,
+        );
+        return;
+    }
+
+    // Legacy local TCP JSON-RPC mode (used when running without --token in CLI tests)
+    let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(15)));
+    if let Some(encoded) = execute_on_engine(engine_tx, trimmed.to_string()) {
         if writer.write_all(encoded.as_bytes()).is_err() || writer.write_all(b"\n").is_err() {
             return;
         }
@@ -1574,8 +1704,7 @@ fn handle_client(stream: TcpStream, state: &mut BridgeState) {
         if raw.trim().is_empty() {
             continue;
         }
-        let resp = dispatch_json(&raw, state);
-        if let Ok(encoded) = serde_json::to_string(&resp) {
+        if let Some(encoded) = execute_on_engine(engine_tx, raw) {
             if writer.write_all(encoded.as_bytes()).is_err() || writer.write_all(b"\n").is_err() {
                 break;
             }
@@ -1589,6 +1718,10 @@ fn main() {
     let mut port: u16 = 47890;
     let mut data_dir = PathBuf::from("data");
     let mut saves_dir = PathBuf::from("saves");
+    let mut token: Option<String> = env::var("OFM_BRIDGE_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let mut i = 1;
     while i < args.len() {
@@ -1605,6 +1738,11 @@ fn main() {
                 saves_dir = PathBuf::from(&args[i + 1]);
                 i += 2;
             }
+            "--token" if i + 1 < args.len() => {
+                let t = args[i + 1].trim().to_string();
+                token = if t.is_empty() { None } else { Some(t) };
+                i += 2;
+            }
             _ => i += 1,
         }
     }
@@ -1614,8 +1752,34 @@ fn main() {
     println!("OFM_BRIDGE_READY port={}", actual_port);
     let _ = std::io::stdout().flush();
 
-    let mut state = BridgeState::new(data_dir, saves_dir);
+    // Dedicated single-threaded engine owner fed by non-blocking connection reader threads
+    let (engine_tx, engine_rx) = mpsc::channel::<EngineJob>();
+    let engine_data_dir = data_dir;
+    let engine_saves_dir = saves_dir;
+    thread::spawn(move || {
+        let mut state = BridgeState::new(engine_data_dir, engine_saves_dir);
+        while let Ok(job) = engine_rx.recv() {
+            let rpc_resp = dispatch_json(&job.raw_json, &mut state);
+            let encoded = serde_json::to_string(&rpc_resp).unwrap_or_else(|_| "{}".to_string());
+            let _ = job.reply_tx.send(encoded);
+        }
+    });
+
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    let shared_token: Arc<Option<String>> = Arc::new(token);
+
     for stream in listener.incoming().flatten() {
-        handle_client(stream, &mut state);
+        if active_conns.load(Ordering::Relaxed) >= MAX_CONCURRENT_CONNS {
+            drop(stream);
+            continue;
+        }
+        active_conns.fetch_add(1, Ordering::Relaxed);
+        let tx = engine_tx.clone();
+        let tok = Arc::clone(&shared_token);
+        let counter = Arc::clone(&active_conns);
+        thread::spawn(move || {
+            handle_client(stream, &tx, tok.as_deref());
+            counter.fetch_sub(1, Ordering::Relaxed);
+        });
     }
 }

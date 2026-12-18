@@ -43,6 +43,8 @@ pub struct PlayerMatchStats {
     pub player_name: String,
     pub team: Option<TeamSide>,
     pub position: Option<Position>,
+    #[serde(default)]
+    pub started: bool,
     pub minutes_played: u32,
     pub goals: u32,
     pub assists: u32,
@@ -115,6 +117,8 @@ pub struct PlayerParticipantMeta {
     pub player_name: String,
     pub team: TeamSide,
     pub position: Position,
+    #[serde(default)]
+    pub started: bool,
     pub minutes_played: u32,
 }
 
@@ -163,6 +167,7 @@ pub fn aggregate_match_stats(
                 player_name: meta.player_name.clone(),
                 team: Some(meta.team),
                 position: Some(meta.position),
+                started: meta.started,
                 minutes_played: meta.minutes_played,
                 rating: 6.2,
                 ..Default::default()

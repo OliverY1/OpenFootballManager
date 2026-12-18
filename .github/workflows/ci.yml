@@ -14,11 +14,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python validation dependencies
+        run: python3 -m pip install --upgrade pip numpy
       - name: Run workspace tests
         run: cargo test --workspace
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build release binaries
         run: cargo build --release --bin ofm-cli --bin ofm-bridge
+      - name: Run bridge end-to-end & security tests
+        run: python3 research/test_bridge_e2e.py
       - name: Run simulation validation (100 matches)
         run: python3 research/validate_simulation.py --matches 100 --strict

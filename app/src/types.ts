@@ -149,9 +149,18 @@ export interface OfmCloudApi {
   >;
 }
 
+export interface OfmBridgeApi {
+  setCareerState: (state: { slotName: string | null; inMatch: boolean }) => Promise<{ ok: boolean }>;
+  getConnection: () => Promise<{ port: number | null; token: string | null }>;
+  onEngineRestarted: (
+    callback: (info: { port: number; token: string; slotName: string | null }) => void
+  ) => () => void;
+}
+
 declare global {
   interface Window {
     ofmCloud?: OfmCloudApi;
+    ofmBridge?: OfmBridgeApi;
   }
 }
 

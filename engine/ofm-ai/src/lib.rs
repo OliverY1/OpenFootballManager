@@ -306,8 +306,14 @@ pub fn evaluate_transfer_offer_for_seller(
     if same_pos_count <= 2 {
         required_mult += 0.25; // Scarcity premium
     }
-    if seller.finances.balance < 5_000_000 {
-        required_mult -= 0.15; // Financially pressured club sells closer to market value
+    let seller_wage_bill: i64 = seller_squad.iter().map(|p| p.contract.weekly_wage).sum();
+    if seller.finances.balance < 0 {
+        required_mult -= 0.22; // Cash-strapped club actively needs to sell
+    } else if seller.finances.balance < 5_000_000 {
+        required_mult -= 0.14; // Financially pressured club sells closer to market value
+    }
+    if seller_wage_bill > seller.finances.wage_budget_weekly {
+        required_mult -= 0.10; // Over wage budget -> eager to trim payroll
     }
     if seller.recruitment.buy_low_sell_high && offered_fee as f64 >= market_val as f64 * 1.15 {
         required_mult -= 0.08;
@@ -316,6 +322,7 @@ pub fn evaluate_transfer_offer_for_seller(
     if years_left <= 1 {
         required_mult -= 0.18; // Final year of contract
     }
+    required_mult = required_mult.max(0.72);
 
     let min_acceptable = ((market_val as f64 * required_mult) / 50_000.0).round() as i64 * 50_000;
     if offered_fee >= min_acceptable {
