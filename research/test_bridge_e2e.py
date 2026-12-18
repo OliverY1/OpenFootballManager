@@ -73,9 +73,13 @@ def main():
         assert ready.startswith("OFM_BRIDGE_READY"), f"Unexpected startup line: {ready}"
         client = RpcClient(port)
 
-        # 1. Ping & Club list (2-tier Valoria Pyramid: 32 clubs)
+        # 1. Ping, Modding Pack Validator & Club list (2-tier Valoria Pyramid: 32 clubs)
         pong = client.call("ping")
         assert pong["status"] == "ok"
+        packs = client.call("list_data_packs")["packs"]
+        assert len(packs) >= 1 and packs[0]["valid"] is True
+        val = client.call("validate_data_pack", {"pack_id": "default_world"})
+        assert val["valid"] is True and val["clubs_count"] == 32
         pack = client.call("list_clubs_in_pack", {"pack_id": "default_world"})
         assert len(pack["clubs"]) == 32, f"Expected 32 clubs across 2 tiers, got {len(pack['clubs'])}"
         assert len(pack["competitions"]) == 2, "Expected 2 league tiers in default_world"
@@ -100,10 +104,50 @@ def main():
         tac["instructions"]["defensive_line"] = "High"
         client.call("set_tactics", {"tactics": tac, "auto_pick": False})
 
-        # 5. Transfer Market: verify lowball rejected, fair offer accepted for free agent
+        # 4b. v0.6.0 Training, Medical Center & Dressing Room Dynamics checks
+        tr = client.call("get_training")
+        assert len(tr["players"]) >= 23
+        client.call("set_training_schedule", {"team_focus": "Attacking", "intensity": "High"})
+        client.call("set_player_training_focus", {"player_id": first_pid, "focus": "Finishing"})
+        med = client.call("get_medical_center")
+        assert len(med["reports"]) >= 23
+        client.call("set_player_rested", {"player_id": first_pid, "rested": True})
+        dyn = client.call("get_dynamics")
+        assert len(dyn["team_leaders"]) == 3 and dyn["meeting_available"] is True
+        meet = client.call("hold_team_meeting", {"tone": "Rally"})
+        assert meet["dynamics"]["meeting_available"] is False
+
+        # 4c. v0.7.0 Manager Career, Boardroom, Job Centre, Awards & Media Desk checks
+        career = client.call("get_career_overview")
+        assert career["manager"]["name"] == "Alex Vance"
+        assert career["board_confidence"]["overall_score"] >= 40
+        client.call("update_manager_name", {"name": "Oliver Lind"})
+        career2 = client.call("get_career_overview")
+        assert career2["manager"]["name"] == "Oliver Lind"
+        req = client.call("make_board_request", {"kind": "FundCoachingBadge"})
+        assert req["approved"] is True
+        jobs = client.call("get_job_centre")
+        assert len(jobs["league_managers"]) == 32
+        aw = client.call("get_awards")
+        assert len(aw["competitions"]) == 2
+        media = client.call("get_media_desk")
+        assert len(media["press_conference"]["questions"]) == 3
+        assert media["press_conference"]["already_completed"] is False
+        pc_out = client.call("answer_press_conference", {"tones": ["Assertive", "Measured", "Assertive"]})
+        assert pc_out["press_conference"]["already_completed"] is True
+        assert pc_out["outcome"]["morale_delta"] > 0
+
+        # 5. Transfer Market, Fog-of-War Scouting & Budget Reallocation
         mkt = client.call("get_transfer_market", {"free_agents_only": True})
+        assert mkt["transfer_window"]["is_open"] is True
         assert len(mkt["players"]) >= 10
         fa = mkt["players"][0]
+        asg = client.call("assign_scout", {"player_id": mkt["players"][1]["id"]})
+        assert len(asg["assignments"]) == 1
+        fin_before = client.call("get_finances")["ffp"]
+        assert fin_before["status"] in ("Compliant", "Watchlist", "Breach")
+        fin_after = client.call("adjust_budget_allocation", {"transfer_delta": -1300000})["ffp"]
+        assert fin_after["transfer_budget"] == fin_before["transfer_budget"] - 1300000
         lowball = client.call("make_transfer_offer", {
             "player_id": fa["id"],
             "fee": 0,
@@ -127,9 +171,9 @@ def main():
         assert len(snap["players"]) == 22
         assert len(match_init["user_bench"]) >= 5
 
-        # 7. Step 35 minutes of live play (7 x 5-min chunks), change live tactics & make a live substitution!
+        # 7. Step 35 minutes of live play (7 x 5-min chunks at 150 ticks/min), change live tactics & make a live substitution!
         for _ in range(7):
-            snap = client.call("match_step", {"ticks": 3000})
+            snap = client.call("match_step", {"ticks": 750})
         assert snap["minute"] >= 34, f"Expected minute >= 34, got {snap['minute']}"
         user_side = match_init["user_side"]
         user_on_pitch = [p for p in snap["players"] if p["team"] == user_side and p["slot_index"] != 0 and not p["sent_off"]]
@@ -162,6 +206,19 @@ def main():
         assert cup["cup_name"] == "Valoria FA Cup"
         assert len(cup["rounds"]) == 1 and cup["rounds"][0]["round_label"] == "Round of 32"
         assert len(cup["rounds"][0]["ties"]) == 16
+
+        # 8c. v0.8.0 Pro Data Hub, Pass Network & 12x8 Heatmap Telemetry checks
+        dh = client.call("get_data_hub")
+        assert len(dh["hub"]["club_analytics"]) == 16
+        assert len(dh["hub"]["user_matches"]) == 1
+        latest = dh["hub"]["latest_match"]
+        assert latest is not None
+        assert len(latest["stats"]["home_heatmap"]) == 96
+        assert len(latest["stats"]["away_heatmap"]) == 96
+        assert sum(latest["stats"]["home_heatmap"]) + sum(latest["stats"]["away_heatmap"]) > 50
+        assert len(latest["stats"]["pass_network"]) >= 5
+        ma = client.call("get_match_analysis", {"fixture_id": latest["fixture_id"]})
+        assert ma["match"]["fixture_id"] == latest["fixture_id"]
 
         # 9. Save & Reload Career via SQLite
         sv = client.call("save_career", {"slot_name": "e2e_test"})

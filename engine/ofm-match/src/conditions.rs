@@ -154,12 +154,19 @@ impl TeamTalkEffect {
         minute: u32,
         score_diff: i32,
     ) -> Result<String, String> {
-        // Prevent spam: enforce 10-minute cooldown during live play (except pre-match / half-time)
+        // Prevent spam: enforce 10-minute cooldown during live play (allows 1 pre-match and 1 half-time talk)
         if let Some(last) = self.last_talk_minute {
-            if minute > 0 && minute != 45 && minute.saturating_sub(last) < 10 {
+            if minute == 0 && last == 0 {
+                return Err("You have already delivered a Pre-Match Team Talk.".to_string());
+            }
+            if minute == 45 && last == 45 {
+                return Err("You have already delivered a Half-Time Team Talk.".to_string());
+            }
+            let elapsed = minute.saturating_sub(last);
+            if minute > 0 && minute != 45 && elapsed < 10 {
                 return Err(format!(
                     "Players are still responding to your last shout (wait {} more min).",
-                    10 - minute.saturating_sub(last)
+                    10 - elapsed
                 ));
             }
         }

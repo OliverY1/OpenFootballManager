@@ -125,6 +125,33 @@ pub fn compute_league_table(
         })
         .collect();
 
+    // Precompute transitive mini-league H2H totals across each tied-points group
+    // (avoids non-transitive pairwise H2H cycles in 3-way ties).
+    let mut pts_groups: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    for r in &list {
+        pts_groups.entry(r.points).or_default().push(r.club_id.clone());
+    }
+    let mut mini_h2h_pts: BTreeMap<String, u32> = BTreeMap::new();
+    let mut mini_h2h_gd: BTreeMap<String, i32> = BTreeMap::new();
+    for group in pts_groups.values() {
+        if group.len() < 2 {
+            continue;
+        }
+        for a in group {
+            let mut p_sum = 0_u32;
+            let mut gd_sum = 0_i32;
+            for b in group {
+                if a == b {
+                    continue;
+                }
+                p_sum += *h2h_points.get(&(a.clone(), b.clone())).unwrap_or(&0);
+                gd_sum += *h2h_gd.get(&(a.clone(), b.clone())).unwrap_or(&0);
+            }
+            mini_h2h_pts.insert(a.clone(), p_sum);
+            mini_h2h_gd.insert(a.clone(), gd_sum);
+        }
+    }
+
     list.sort_by(|a, b| {
         let mut ord = b.points.cmp(&a.points);
         if ord != Ordering::Equal {
@@ -135,21 +162,13 @@ pub fn compute_league_table(
                 TieBreaker::GoalDifference => b.goal_difference.cmp(&a.goal_difference),
                 TieBreaker::GoalsFor => b.goals_for.cmp(&a.goals_for),
                 TieBreaker::HeadToHeadPoints => {
-                    let pa = *h2h_points
-                        .get(&(a.club_id.clone(), b.club_id.clone()))
-                        .unwrap_or(&0);
-                    let pb = *h2h_points
-                        .get(&(b.club_id.clone(), a.club_id.clone()))
-                        .unwrap_or(&0);
+                    let pa = *mini_h2h_pts.get(&a.club_id).unwrap_or(&0);
+                    let pb = *mini_h2h_pts.get(&b.club_id).unwrap_or(&0);
                     pb.cmp(&pa)
                 }
                 TieBreaker::HeadToHeadGoalDifference => {
-                    let ga = *h2h_gd
-                        .get(&(a.club_id.clone(), b.club_id.clone()))
-                        .unwrap_or(&0);
-                    let gb = *h2h_gd
-                        .get(&(b.club_id.clone(), a.club_id.clone()))
-                        .unwrap_or(&0);
+                    let ga = *mini_h2h_gd.get(&a.club_id).unwrap_or(&0);
+                    let gb = *mini_h2h_gd.get(&b.club_id).unwrap_or(&0);
                     gb.cmp(&ga)
                 }
                 TieBreaker::Alphabetical => a.club_name.cmp(&b.club_name),

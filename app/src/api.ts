@@ -1,4 +1,16 @@
-const BRIDGE_URL = 'http://127.0.0.1:47890/rpc';
+function resolveBridgePort(): number {
+  if (typeof window !== 'undefined') {
+    const raw = new URLSearchParams(window.location.search).get('bridgePort');
+    const parsed = raw ? parseInt(raw, 10) : NaN;
+    if (Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+  return 47890;
+}
+
+export const BRIDGE_PORT = resolveBridgePort();
+const BRIDGE_URL = `http://127.0.0.1:${BRIDGE_PORT}/rpc`;
 let reqCounter = 1;
 
 export async function rpc<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -46,4 +58,27 @@ export function posBadgeClass(pos: string): string {
 
 export function abilityToStars(ca: number): number {
   return Math.max(1, Math.min(5, Math.round(((ca - 75) / 90) * 8) / 2));
+}
+
+/** Returns high-contrast ink (`#f8fafc` or `#0f172a`) for any 6-digit hex background color. */
+export function contrastInkForHex(hex: string): string {
+  const clean = (hex || '#1e293b').replace('#', '');
+  if (clean.length !== 6) return '#f8fafc';
+  const r = parseInt(clean.slice(0, 2), 16) || 0;
+  const g = parseInt(clean.slice(2, 4), 16) || 0;
+  const b = parseInt(clean.slice(4, 6), 16) || 0;
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  return luma > 152 ? '#0f172a' : '#f8fafc';
+}
+
+/** Formats PascalCase, snake_case, or boolean tactical/domain identifiers cleanly for display. */
+export function prettyEnum(val: string | boolean): string {
+  if (typeof val === 'boolean') return val ? 'Enabled' : 'Disabled';
+  if (val === 'true') return 'Enabled';
+  if (val === 'false') return 'Disabled';
+  return val
+    .replace(/_/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .trim();
 }

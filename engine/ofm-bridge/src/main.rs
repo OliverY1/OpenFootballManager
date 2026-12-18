@@ -1,15 +1,23 @@
 use ofm_ai::run_ai_in_match_management;
 use ofm_core::{TeamSide};
 use ofm_match::{MatchEngine, TeamTalkKind};
-use ofm_persistence::{create_world_from_pack, list_saves, load_career, load_data_pack, save_career};
+use ofm_persistence::{
+    create_world_from_pack, list_data_packs, list_saves, load_career, load_data_pack, save_career,
+    validate_data_pack,
+};
 use ofm_tactics::{Formation, PlayerRole, TeamTactics};
-use ofm_world::{TransferOfferRequest, WorldState};
+use ofm_world::{
+    build_data_hub_report, BoardRequestKind, IndividualFocus, PressTone, TeamMeetingTone,
+    TrainingSchedule, TransferOfferRequest, WorldState,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Deserialize)]
 struct RpcRequest {
@@ -33,7 +41,7 @@ struct ActiveMatchSession {
     user_side: TeamSide,
     ai_side: TeamSide,
     ai_club_id: String,
-    last_ai_eval_minute: u32,
+    last_ai_eval_tick: u32,
     engine: MatchEngine,
 }
 
@@ -54,16 +62,44 @@ impl BridgeState {
         }
     }
 
+    fn resolve_pack_dir(&self, pack_id: &str) -> Result<PathBuf, String> {
+        let trimmed = pack_id.trim();
+        if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+            return Err("Invalid data pack identifier.".to_string());
+        }
+        let mut comps = Path::new(trimmed).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(_)), None) => Ok(self.data_dir.join(trimmed)),
+            _ => Err("Invalid data pack identifier.".to_string()),
+        }
+    }
+
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, String> {
         match method {
             "ping" => Ok(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") })),
+
+            "list_data_packs" => {
+                let packs = list_data_packs(&self.data_dir);
+                Ok(json!({ "packs": packs }))
+            }
+
+            "validate_data_pack" => {
+                let pack_id = params
+                    .get("pack_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("default_world");
+                let pack_dir = self.resolve_pack_dir(pack_id)?;
+                let report = validate_data_pack(&pack_dir);
+                Ok(serde_json::to_value(report).unwrap())
+            }
 
             "list_clubs_in_pack" => {
                 let pack_id = params
                     .get("pack_id")
                     .and_then(|v| v.as_str())
                     .unwrap_or("default_world");
-                let pack = load_data_pack(&self.data_dir.join(pack_id)).map_err(|e| e.to_string())?;
+                let pack_dir = self.resolve_pack_dir(pack_id)?;
+                let pack = load_data_pack(&pack_dir).map_err(|e| e.to_string())?;
                 let clubs_summary: Vec<Value> = pack
                     .clubs
                     .iter()
@@ -113,6 +149,7 @@ impl BridgeState {
                     .get("pack_id")
                     .and_then(|v| v.as_str())
                     .unwrap_or("default_world");
+                let pack_dir = self.resolve_pack_dir(pack_id)?;
                 let club_id = params
                     .get("club_id")
                     .and_then(|v| v.as_str())
@@ -121,7 +158,7 @@ impl BridgeState {
                     .get("seed")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(20260808);
-                let world = create_world_from_pack(&self.data_dir.join(pack_id), club_id, seed)
+                let world = create_world_from_pack(&pack_dir, club_id, seed)
                     .map_err(|e| e.to_string())?;
                 self.world = Some(world);
                 self.active_match = None;
@@ -143,7 +180,14 @@ impl BridgeState {
                     .get("slot_name")
                     .and_then(|v| v.as_str())
                     .ok_or("Missing slot_name")?;
-                let world = load_career(&self.saves_dir, slot).map_err(|e| e.to_string())?;
+                let mut world = load_career(&self.saves_dir, slot).map_err(|e| e.to_string())?;
+                if !world.clubs.contains_key(&world.user_club_id) {
+                    return Err(format!(
+                        "Save file '{}' references missing club '{}'.",
+                        slot, world.user_club_id
+                    ));
+                }
+                world.ensure_manager_profile_initialized();
                 self.world = Some(world);
                 self.active_match = None;
                 self.get_dashboard()
@@ -233,18 +277,21 @@ impl BridgeState {
                     .and_then(|cid| world.clubs.get(cid))
                     .map(|c| c.name.clone())
                     .unwrap_or_else(|| "Free Agent".to_string());
-                let scout_skill = world
-                    .clubs
-                    .get(&world.user_club_id)
-                    .map(|c| c.staff.chief_scout)
-                    .unwrap_or(12);
+                let eff_skill = world.effective_scout_skill_for(&p.id);
+                let scout_report = world.scout_report_for_player(&p.id);
+                let market_value = if p.club_id.is_none() {
+                    0
+                } else {
+                    p.market_value(year, club_rep)
+                };
                 Ok(json!({
                     "player": p,
                     "club_name": club_name,
                     "age": p.age_in_year(year),
                     "current_ability": p.current_ability(),
-                    "market_value": p.market_value(year, club_rep),
-                    "scout_estimate": p.scout_estimate(scout_skill),
+                    "market_value": market_value,
+                    "scout_estimate": p.scout_estimate(eff_skill),
+                    "scout_report": scout_report,
                     "is_user_player": p.club_id.as_deref() == Some(world.user_club_id.as_str())
                 }))
             }
@@ -272,9 +319,30 @@ impl BridgeState {
                 let tactics_val = params.get("tactics").ok_or("Missing tactics")?;
                 let mut tactics: TeamTactics =
                     serde_json::from_value(tactics_val.clone()).map_err(|e| e.to_string())?;
+                if tactics.slots.len() != 11 {
+                    return Err(format!(
+                        "Tactics must define exactly 11 starting slots (got {}).",
+                        tactics.slots.len()
+                    ));
+                }
                 if params.get("auto_pick").and_then(|v| v.as_bool()).unwrap_or(false) {
                     let squad = world.club_squad(&world.user_club_id);
                     tactics.auto_pick_lineup(&squad);
+                } else {
+                    let mut seen_ids = BTreeSet::new();
+                    for slot in &tactics.slots {
+                        if let Some(ref pid) = slot.player_id {
+                            let Some(pl) = world.players.get(pid) else {
+                                return Err(format!("Selected player '{}' does not exist.", pid));
+                            };
+                            if pl.club_id.as_deref() != Some(world.user_club_id.as_str()) {
+                                return Err(format!("{} does not belong to your club.", pl.name));
+                            }
+                            if !seen_ids.insert(pid.as_str()) {
+                                return Err(format!("{} is assigned to multiple starting slots.", pl.name));
+                            }
+                        }
+                    }
                 }
                 world
                     .club_tactics
@@ -335,6 +403,8 @@ impl BridgeState {
             "get_cup_bracket" => {
                 let world = self.world.as_ref().ok_or("No active career")?;
                 let round_order = [
+                    "Round of 128",
+                    "Round of 64",
                     "Round of 32",
                     "Round of 16",
                     "Quarter-Finals",
@@ -487,7 +557,6 @@ impl BridgeState {
 
                 let year = world.current_year();
                 let user_club = world.clubs.get(&world.user_club_id).ok_or("User club missing")?;
-                let scout_skill = user_club.staff.chief_scout;
 
                 let mut targets: Vec<Value> = world
                     .players
@@ -503,7 +572,15 @@ impl BridgeState {
                             .and_then(|cid| world.clubs.get(cid))
                             .map(|c| (c.name.clone(), c.reputation))
                             .unwrap_or_else(|| ("Free Agent".to_string(), 5500));
-                        let est = p.scout_estimate(scout_skill);
+                        let report = world.scout_report_for_player(&p.id);
+                        let est = report
+                            .as_ref()
+                            .map(|r| r.estimate.clone())
+                            .unwrap_or_else(|| p.scout_estimate(user_club.staff.chief_scout));
+                        let knowledge_pct = report.as_ref().map(|r| r.knowledge_pct).unwrap_or(30);
+                        let grade = report.as_ref().map(|r| r.grade.clone()).unwrap_or_else(|| "B".to_string());
+                        let strengths = report.as_ref().map(|r| r.strengths.clone()).unwrap_or_default();
+                        let weaknesses = report.as_ref().map(|r| r.weaknesses.clone()).unwrap_or_default();
                         let val = if p.club_id.is_none() {
                             0
                         } else {
@@ -521,6 +598,10 @@ impl BridgeState {
                             "weekly_wage": p.contract.weekly_wage,
                             "expiry_year": p.contract.expiry_year,
                             "scout_estimate": est,
+                            "knowledge_pct": knowledge_pct,
+                            "scout_grade": grade,
+                            "scout_strengths": strengths,
+                            "scout_weaknesses": weaknesses,
                             "sort_ca": p.current_ability()
                         })
                     })
@@ -538,13 +619,204 @@ impl BridgeState {
                     "transfer_budget": user_club.finances.transfer_budget,
                     "wage_budget_weekly": user_club.finances.wage_budget_weekly,
                     "current_wage_bill": world.club_weekly_wage_bill(&world.user_club_id),
+                    "transfer_window": world.transfer_window(),
+                    "incoming_bids": world.incoming_bids,
+                    "scouting_assignments": world.scouting_assignments,
                     "players": targets,
                     "recent_transfers": world.transfers
                 }))
             }
 
+            "assign_scout" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let pid = params
+                    .get("player_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing player_id")?;
+                let assignment = world.assign_scout(pid)?;
+                Ok(json!({
+                    "assignment": assignment,
+                    "assignments": world.scouting_assignments
+                }))
+            }
+
+            "cancel_scout_assignment" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let aid = params
+                    .get("assignment_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing assignment_id")?;
+                let removed = world.cancel_scout_assignment(aid);
+                Ok(json!({
+                    "removed": removed,
+                    "assignments": world.scouting_assignments
+                }))
+            }
+
+            "respond_incoming_bid" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let bid_id = params
+                    .get("bid_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing bid_id")?;
+                let accept = params
+                    .get("accept")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let message = world.respond_to_incoming_bid(bid_id, accept)?;
+                let bids = world.incoming_bids.clone();
+                Ok(json!({
+                    "message": message,
+                    "incoming_bids": bids,
+                    "dashboard": self.get_dashboard()?
+                }))
+            }
+
+            "get_finances" => {
+                let world = self.world.as_ref().ok_or("No active career")?;
+                let club = world.clubs.get(&world.user_club_id).ok_or("User club missing")?;
+                Ok(json!({
+                    "ffp": world.user_ffp_report(),
+                    "ledger": world.financial_ledger,
+                    "club_finances": club.finances
+                }))
+            }
+
+            "adjust_budget_allocation" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let delta = params
+                    .get("transfer_delta")
+                    .and_then(|v| v.as_i64())
+                    .ok_or("Missing transfer_delta")?;
+                let ffp = world.adjust_budget_allocation(delta)?;
+                Ok(json!({
+                    "ffp": ffp,
+                    "dashboard": self.get_dashboard()?
+                }))
+            }
+
+            // === v0.6.0 TRAINING, MEDICAL & DYNAMICS ENDPOINTS ===
+            "get_training" => {
+                let world = self.world.as_ref().ok_or("No active career")?;
+                let club = world.clubs.get(&world.user_club_id).ok_or("User club missing")?;
+                let year = world.current_year();
+                let players: Vec<Value> = world
+                    .club_squad(&world.user_club_id)
+                    .into_iter()
+                    .map(|p| {
+                        let focus = world
+                            .player_training_focus
+                            .get(&p.id)
+                            .copied()
+                            .unwrap_or(IndividualFocus::Balanced);
+                        json!({
+                            "id": p.id,
+                            "name": p.name,
+                            "position": p.position.short_label(),
+                            "age": p.age_in_year(year),
+                            "ca": p.current_ability(),
+                            "condition_pct": (p.condition * 100.0).round() as u32,
+                            "sharpness_pct": (p.sharpness * 100.0).round() as u32,
+                            "growth_pct": (p.development.growth_accumulator.clamp(0.0, 1.0) * 100.0).round() as u32,
+                            "focus": focus,
+                            "is_rested": world.rested_players.contains(&p.id),
+                            "injured_days": p.injury_days_remaining
+                        })
+                    })
+                    .collect();
+                Ok(json!({
+                    "schedule": world.training_schedule,
+                    "players": players,
+                    "training_log": world.training_log,
+                    "training_facilities": club.training_facilities,
+                    "staff": club.staff
+                }))
+            }
+
+            "set_training_schedule" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let sched: TrainingSchedule =
+                    serde_json::from_value(params).map_err(|e| e.to_string())?;
+                world.set_training_schedule(sched.clone());
+                Ok(json!({
+                    "schedule": sched,
+                    "reports": world.user_medical_reports()
+                }))
+            }
+
+            "set_player_training_focus" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let pid = params
+                    .get("player_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing player_id")?;
+                let focus_val = params.get("focus").ok_or("Missing focus")?;
+                let focus: IndividualFocus =
+                    serde_json::from_value(focus_val.clone()).map_err(|e| e.to_string())?;
+                world.set_player_training_focus(pid, focus)?;
+                Ok(json!({ "ok": true }))
+            }
+
+            "get_medical_center" => {
+                let world = self.world.as_ref().ok_or("No active career")?;
+                let club = world.clubs.get(&world.user_club_id).ok_or("User club missing")?;
+                Ok(json!({
+                    "reports": world.user_medical_reports(),
+                    "schedule": world.training_schedule,
+                    "fitness_coach": club.staff.fitness_coach
+                }))
+            }
+
+            "set_player_rested" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let pid = params
+                    .get("player_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing player_id")?;
+                let rested = params
+                    .get("rested")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                world.set_player_rested(pid, rested)?;
+                Ok(json!({
+                    "ok": true,
+                    "reports": world.user_medical_reports()
+                }))
+            }
+
+            "get_dynamics" => {
+                let world = self.world.as_ref().ok_or("No active career")?;
+                Ok(serde_json::to_value(world.user_dynamics_report()).unwrap())
+            }
+
+            "hold_team_meeting" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let tone_val = params.get("tone").ok_or("Missing tone")?;
+                let tone: TeamMeetingTone =
+                    serde_json::from_value(tone_val.clone()).map_err(|e| e.to_string())?;
+                let message = world.hold_team_meeting(tone)?;
+                let dynamics = world.user_dynamics_report();
+                Ok(json!({
+                    "message": message,
+                    "dynamics": dynamics,
+                    "dashboard": self.get_dashboard()?
+                }))
+            }
+
             "make_transfer_offer" => {
                 let world = self.world.as_mut().ok_or("No active career")?;
+                let fee = params.get("fee").and_then(|v| v.as_i64()).unwrap_or(0);
+                let weekly_wage = params
+                    .get("weekly_wage")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(15_000);
+                let contract_years_raw = params
+                    .get("contract_years")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(3);
+                if fee < 0 || weekly_wage <= 0 || contract_years_raw == 0 || contract_years_raw > 5 {
+                    return Err("Invalid transfer terms: fee must be >= 0, weekly wage > 0, and contract 1–5 years.".to_string());
+                }
                 let req = TransferOfferRequest {
                     buyer_club_id: world.user_club_id.clone(),
                     player_id: params
@@ -552,15 +824,9 @@ impl BridgeState {
                         .and_then(|v| v.as_str())
                         .ok_or("Missing player_id")?
                         .to_string(),
-                    fee: params.get("fee").and_then(|v| v.as_i64()).unwrap_or(0),
-                    weekly_wage: params
-                        .get("weekly_wage")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(15_000),
-                    contract_years: params
-                        .get("contract_years")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(3) as u32,
+                    fee,
+                    weekly_wage,
+                    contract_years: contract_years_raw as u32,
                     is_loan: params.get("is_loan").and_then(|v| v.as_bool()).unwrap_or(false),
                 };
                 let resp = world.submit_transfer_offer(req);
@@ -577,12 +843,15 @@ impl BridgeState {
                     .get("weekly_wage")
                     .and_then(|v| v.as_i64())
                     .ok_or("Missing weekly_wage")?;
-                let years = params
+                let years_raw = params
                     .get("contract_years")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(3) as u32;
+                    .unwrap_or(3);
+                if wage <= 0 || years_raw == 0 || years_raw > 5 {
+                    return Err("Invalid contract renewal terms: wage must be > 0 and contract 1–5 years.".to_string());
+                }
                 let uid = world.user_club_id.clone();
-                let resp = world.renew_player_contract(&uid, pid, wage, years);
+                let resp = world.renew_player_contract(&uid, pid, wage, years_raw as u32);
                 Ok(serde_json::to_value(resp).unwrap())
             }
 
@@ -638,7 +907,7 @@ impl BridgeState {
                     user_side,
                     ai_side,
                     ai_club_id,
-                    last_ai_eval_minute: 0,
+                    last_ai_eval_tick: 0,
                     engine,
                 });
 
@@ -675,9 +944,9 @@ impl BridgeState {
                 let session = self.active_match.as_mut().ok_or("No active match")?;
 
                 let snap = session.engine.step_ticks(ticks);
-                let cur_min = session.engine.match_minute();
-                if cur_min > session.last_ai_eval_minute {
-                    session.last_ai_eval_minute = cur_min;
+                // Track monotonic tick delta so AI keeps managing properly even across Extra Time clock rewinds
+                if session.engine.tick >= session.last_ai_eval_tick.saturating_add(ofm_match::TICKS_PER_MINUTE) {
+                    session.last_ai_eval_tick = session.engine.tick;
                     if let Some(ai_club) = world.clubs.get(&session.ai_club_id) {
                         run_ai_in_match_management(&mut session.engine, session.ai_side, ai_club);
                     }
@@ -728,6 +997,9 @@ impl BridgeState {
                 let tactics_val = params.get("tactics").ok_or("Missing tactics")?;
                 let new_tactics: TeamTactics =
                     serde_json::from_value(tactics_val.clone()).map_err(|e| e.to_string())?;
+                if new_tactics.slots.len() != 11 {
+                    return Err("Live tactics must define exactly 11 slots.".to_string());
+                }
                 session.engine.apply_tactics(session.user_side, new_tactics);
                 Ok(json!({ "ok": true }))
             }
@@ -748,24 +1020,200 @@ impl BridgeState {
             }
 
             "match_finish" => {
-                let session = self.active_match.take().ok_or("No active match")?;
-                let world = self.world.as_mut().ok_or("No active career")?;
-                let mut engine = session.engine;
-                let ai_club = world.clubs.get(&session.ai_club_id).cloned();
-                // If user clicks finish early or after full time, ensure engine runs to completion cleanly
-                while !engine.is_finished() {
-                    engine.step_ticks(600);
-                    if let Some(ac) = &ai_club {
-                        run_ai_in_match_management(&mut engine, session.ai_side, ac);
+                let (fixture_id, result, stats_val) = {
+                    let world = self.world.as_ref().ok_or("No active career")?;
+                    let session = self.active_match.as_mut().ok_or("No active match")?;
+                    let user_club = world.clubs.get(&world.user_club_id).cloned();
+                    let ai_club = world.clubs.get(&session.ai_club_id).cloned();
+                    // Symmetric Sim-to-FT: Assistant Manager handles subs, shouts & adjustments for
+                    // the user's club identically to the AI manager for any skipped minutes!
+                    while !session.engine.is_finished() {
+                        session.engine.step_ticks(300);
+                        if let Some(uc) = &user_club {
+                            run_ai_in_match_management(&mut session.engine, session.user_side, uc);
+                        }
+                        if let Some(ac) = &ai_club {
+                            run_ai_in_match_management(&mut session.engine, session.ai_side, ac);
+                        }
                     }
+                    let result = session.engine.build_result();
+                    let stats_val = serde_json::to_value(&result.stats).unwrap();
+                    (session.fixture_id.clone(), result, stats_val)
+                };
+                {
+                    let world = self.world.as_mut().ok_or("No active career")?;
+                    world.commit_match_and_simulate_matchday(&fixture_id, result)?;
                 }
-                let result = engine.build_result();
-                let stats_val = serde_json::to_value(&result.stats).unwrap();
-                world.commit_match_and_simulate_matchday(&session.fixture_id, result)?;
+                self.active_match = None;
                 Ok(json!({
                     "committed": true,
                     "stats": stats_val,
                     "dashboard": self.get_dashboard()?
+                }))
+            }
+
+            "get_career_overview" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                world.ensure_manager_profile_initialized();
+                let club = world.clubs.get(&world.user_club_id).ok_or("User club missing")?;
+                let board_conf = world.user_board_confidence();
+                let next_badge = world.manager_profile.coaching_badge.next();
+                Ok(json!({
+                    "manager": world.manager_profile,
+                    "win_rate_pct": world.manager_profile.win_rate_pct(),
+                    "badge_label": world.manager_profile.coaching_badge.label(),
+                    "next_badge_label": next_badge.map(|b| b.label()),
+                    "next_badge_cost": next_badge.map(|b| b.course_cost()),
+                    "tactical_identity": world.user_tactical_identity(),
+                    "board_confidence": board_conf,
+                    "club_facilities": {
+                        "club_name": club.name,
+                        "training_facilities": club.training_facilities,
+                        "youth_facilities": club.youth_facilities,
+                        "balance": club.finances.balance,
+                        "transfer_budget": club.finances.transfer_budget,
+                        "head_coach_rating": club.staff.head_coach_rating,
+                    },
+                    "season_history": world.season_history
+                }))
+            }
+
+            "update_manager_name" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let name = params
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing name")?;
+                world.update_manager_name(name.to_string())?;
+                Ok(json!({ "ok": true, "name": world.manager_profile.name }))
+            }
+
+            "make_board_request" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let kind_str = params
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing board request kind")?;
+                let kind = BoardRequestKind::from_str_opt(kind_str)
+                    .ok_or("Unknown board request kind")?;
+                let message = world.make_board_request(kind)?;
+                Ok(json!({
+                    "approved": true,
+                    "message": message,
+                    "board_confidence": world.user_board_confidence()
+                }))
+            }
+
+            "get_job_centre" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                world.ensure_manager_profile_initialized();
+                Ok(json!({
+                    "vacancies": world.job_vacancies,
+                    "league_managers": world.league_manager_statuses(),
+                    "movements": world.manager_movements,
+                    "manager_reputation": world.manager_profile.reputation,
+                    "badge_label": world.manager_profile.coaching_badge.label(),
+                    "user_club_id": world.user_club_id
+                }))
+            }
+
+            "apply_for_job" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let cid = params
+                    .get("club_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing club_id")?;
+                let message = world.apply_for_job(cid)?;
+                self.active_match = None;
+                Ok(json!({
+                    "hired": true,
+                    "message": message,
+                    "dashboard": self.get_dashboard()?
+                }))
+            }
+
+            "get_awards" => {
+                let world = self.world.as_ref().ok_or("No active career")?;
+                let comp_id = params.get("competition_id").and_then(|v| v.as_str());
+                let live_awards = world.live_season_awards(comp_id);
+                let active_comp = comp_id
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| world.user_competition().id);
+                Ok(json!({
+                    "live_awards": live_awards,
+                    "archived_awards": world.season_awards,
+                    "competitions": world.all_competitions(),
+                    "active_competition_id": active_comp
+                }))
+            }
+
+            "get_media_desk" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                world.ensure_manager_profile_initialized();
+                Ok(json!({
+                    "briefing": world.assistant_briefing(),
+                    "press_conference": world.press_conference_pack(),
+                    "media_standing_pct": (world.manager_profile.media_standing * 100.0).round() as u32
+                }))
+            }
+
+            "answer_press_conference" => {
+                let world = self.world.as_mut().ok_or("No active career")?;
+                let tones_arr = params
+                    .get("tones")
+                    .and_then(|v| v.as_array())
+                    .ok_or("Missing tones array")?;
+                let mut tones = Vec::with_capacity(tones_arr.len());
+                for item in tones_arr {
+                    let s = item.as_str().ok_or("Invalid tone entry")?;
+                    let tone = PressTone::from_str_opt(s).ok_or("Unknown press tone")?;
+                    tones.push(tone);
+                }
+                let outcome = world.answer_press_conference(&tones)?;
+                Ok(json!({
+                    "outcome": outcome,
+                    "press_conference": world.press_conference_pack(),
+                    "media_standing_pct": (world.manager_profile.media_standing * 100.0).round() as u32
+                }))
+            }
+
+            "get_data_hub" => {
+                let world = self.world.as_ref().ok_or("No active career")?;
+                let comp = params
+                    .get("competition_id")
+                    .and_then(|v| v.as_str())
+                    .and_then(|cid| world.all_competitions().into_iter().find(|c| c.id == cid))
+                    .unwrap_or_else(|| world.user_competition());
+                let hub = build_data_hub_report(
+                    &comp,
+                    &world.clubs,
+                    &world.completed_matches,
+                    &world.user_club_id,
+                );
+                Ok(json!({
+                    "hub": hub,
+                    "competitions": world.all_competitions()
+                }))
+            }
+
+            "get_match_analysis" => {
+                let world = self.world.as_ref().ok_or("No active career")?;
+                let fid = params
+                    .get("fixture_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing fixture_id")?;
+                let rec = world
+                    .completed_matches
+                    .get(fid)
+                    .ok_or("Completed match record not found")?;
+                let h = world.clubs.get(&rec.home_club_id);
+                let a = world.clubs.get(&rec.away_club_id);
+                Ok(json!({
+                    "match": rec,
+                    "home_name": h.map(|c| c.name.as_str()).unwrap_or(&rec.home_club_id),
+                    "away_name": a.map(|c| c.name.as_str()).unwrap_or(&rec.away_club_id),
+                    "home_color": h.map(|c| c.primary_color.as_str()).unwrap_or("#24ad73"),
+                    "away_color": a.map(|c| c.primary_color.as_str()).unwrap_or("#d8a63e"),
                 }))
             }
 
@@ -780,11 +1228,20 @@ impl BridgeState {
             .get(&world.user_club_id)
             .ok_or("User club not found")?;
         let table = world.league_table();
-        let user_pos = table
-            .iter()
-            .find(|r| r.club_id == world.user_club_id)
-            .map(|r| r.position)
-            .unwrap_or(1);
+        let user_row = table.iter().find(|r| r.club_id == world.user_club_id);
+        let user_pos = user_row.map(|r| r.position).unwrap_or(1);
+        let user_form: Vec<char> = user_row.map(|r| r.recent_form.clone()).unwrap_or_default();
+        let user_played = user_row.map(|r| r.played).unwrap_or(0);
+        let user_points = user_row.map(|r| r.points).unwrap_or(0);
+        let user_gd = user_row.map(|r| r.goal_difference).unwrap_or(0);
+
+        // Quick lookup of club league position across all pyramid tiers (for league & FA Cup cards)
+        let mut club_positions: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+        for comp in world.all_competitions() {
+            for r in world.league_table_for(&comp.id) {
+                club_positions.insert(r.club_id, r.position);
+            }
+        }
 
         let user_comp = world.user_competition();
         let next_fixture = world.next_user_fixture().map(|f| {
@@ -798,12 +1255,116 @@ impl BridgeState {
                 "away_club_id": f.away_club_id,
                 "home_name": hn,
                 "away_name": an,
+                "home_position": club_positions.get(&f.home_club_id).copied(),
+                "away_position": club_positions.get(&f.away_club_id).copied(),
                 "is_home": f.home_club_id == world.user_club_id,
                 "competition_name": world.competition_name(&f.competition_id),
                 "is_knockout": f.is_knockout,
                 "round_label": f.round_label
             })
         });
+
+        // Grounded Squad Pulse & Leaders directly from real player stats/morale/condition
+        let squad = world.club_squad(&world.user_club_id);
+        let sq_len = squad.len().max(1) as f32;
+        let avg_morale_pct = (squad.iter().map(|p| p.morale).sum::<f32>() / sq_len * 100.0).round() as u32;
+        let avg_condition_pct = (squad.iter().map(|p| p.condition).sum::<f32>() / sq_len * 100.0).round() as u32;
+        let injured_count = squad.iter().filter(|p| p.injury_days_remaining > 0).count();
+
+        let top_scorer = squad
+            .iter()
+            .max_by(|a, b| {
+                a.season_stats
+                    .goals
+                    .cmp(&b.season_stats.goals)
+                    .then_with(|| a.technical.finishing.cmp(&b.technical.finishing))
+                    .then_with(|| a.current_ability().cmp(&b.current_ability()))
+            })
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "position": p.position.short_label(),
+                    "shirt_number": p.shirt_number,
+                    "goals": p.season_stats.goals,
+                    "xg": p.season_stats.xg,
+                    "appearances": p.season_stats.appearances
+                })
+            });
+
+        let top_assister = squad
+            .iter()
+            .max_by(|a, b| {
+                a.season_stats
+                    .assists
+                    .cmp(&b.season_stats.assists)
+                    .then_with(|| a.season_stats.key_passes.cmp(&b.season_stats.key_passes))
+                    .then_with(|| (a.technical.passing as u16 + a.mental.vision as u16).cmp(&(b.technical.passing as u16 + b.mental.vision as u16)))
+            })
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "position": p.position.short_label(),
+                    "shirt_number": p.shirt_number,
+                    "assists": p.season_stats.assists,
+                    "xa": p.season_stats.xa,
+                    "key_passes": p.season_stats.key_passes
+                })
+            });
+
+        let top_rated = squad
+            .iter()
+            .max_by(|a, b| {
+                a.season_stats
+                    .average_rating()
+                    .partial_cmp(&b.season_stats.average_rating())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.current_ability().cmp(&b.current_ability()))
+            })
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "position": p.position.short_label(),
+                    "shirt_number": p.shirt_number,
+                    "avg_rating": p.season_stats.average_rating(),
+                    "ca": p.current_ability(),
+                    "condition": p.condition
+                })
+            });
+
+        let tactics_summary = world.club_tactics.get(&world.user_club_id).map(|t| {
+            let slots: Vec<Value> = t
+                .slots
+                .iter()
+                .map(|s| {
+                    let p = s.player_id.as_deref().and_then(|pid| world.players.get(pid));
+                    json!({
+                        "slot_index": s.slot_index,
+                        "label": s.label,
+                        "base_x": s.base_x,
+                        "base_y": s.base_y,
+                        "player_name": p.map(|pl| pl.name.as_str()).unwrap_or(""),
+                        "shirt_number": p.map(|pl| pl.shirt_number).unwrap_or(0)
+                    })
+                })
+                .collect();
+            json!({
+                "formation_name": t.formation_name,
+                "oop_formation_name": t.oop_formation_name,
+                "mentality": t.instructions.mentality,
+                "pressing_intensity": t.instructions.pressing_intensity,
+                "defensive_line": t.instructions.defensive_line,
+                "slots": slots
+            })
+        });
+
+        let pending_bids_count = world
+            .incoming_bids
+            .iter()
+            .filter(|b| b.status == ofm_world::IncomingBidStatus::Pending)
+            .count();
 
         Ok(json!({
             "world_name": world.world_name,
@@ -819,19 +1380,39 @@ impl BridgeState {
             "season_complete": world.season_complete,
             "season_history": world.season_history,
             "cup_winner_name": world.cup_winner_name(),
+            "transfer_window": world.transfer_window(),
+            "pending_bids_count": pending_bids_count,
+            "ffp_status": world.user_ffp_report().status,
             "user_club": {
                 "id": user_club.id,
                 "name": user_club.name,
                 "short_name": user_club.short_name,
                 "primary_color": user_club.primary_color,
                 "secondary_color": user_club.secondary_color,
+                "stadium_name": user_club.stadium_name,
+                "stadium_capacity": user_club.stadium_capacity,
+                "reputation": user_club.reputation,
                 "league_position": user_pos,
+                "played": user_played,
+                "points": user_points,
+                "goal_difference": user_gd,
+                "recent_form": user_form,
                 "balance": user_club.finances.balance,
                 "transfer_budget": user_club.finances.transfer_budget,
                 "wage_budget_weekly": user_club.finances.wage_budget_weekly,
                 "weekly_wage_bill": world.club_weekly_wage_bill(&user_club.id),
                 "board_expectation": user_club.board_expectation.label(),
             },
+            "squad_pulse": {
+                "avg_morale_pct": avg_morale_pct,
+                "avg_condition_pct": avg_condition_pct,
+                "injured_count": injured_count,
+                "squad_size": squad.len(),
+                "top_scorer": top_scorer,
+                "top_assister": top_assister,
+                "top_rated": top_rated,
+            },
+            "tactics_summary": tactics_summary,
             "next_fixture": next_fixture,
             "top_table": table.into_iter().take(8).collect::<Vec<_>>(),
             "news": world.news.iter().take(10).collect::<Vec<_>>()
@@ -876,8 +1457,16 @@ fn write_http_response(writer: &mut TcpStream, status: &str, body: &str) {
     let _ = writer.flush();
 }
 
+const MAX_HTTP_BODY_BYTES: usize = 10 * 1024 * 1024;
+
 fn handle_client(stream: TcpStream, state: &mut BridgeState) {
-    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+    // Guard against idle browser preconnect sockets hanging the single-threaded accept loop
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let Ok(cloned) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(cloned);
     let mut writer = stream;
 
     let mut first_line = String::new();
@@ -890,8 +1479,11 @@ fn handle_client(stream: TcpStream, state: &mut BridgeState) {
     }
 
     // Auto-detect HTTP/1.1 requests vs persistent raw TCP JSON-RPC streams!
-    if trimmed.starts_with("POST ") || trimmed.starts_with("GET ") || trimmed.starts_with("OPTIONS ") {
+    let is_http = trimmed.contains(" HTTP/");
+    if is_http {
+        let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(15)));
         let mut content_length: usize = 0;
+        let mut bad_content_length = false;
         loop {
             let mut hline = String::new();
             if reader.read_line(&mut hline).unwrap_or(0) == 0 {
@@ -903,7 +1495,10 @@ fn handle_client(stream: TcpStream, state: &mut BridgeState) {
             }
             if let Some((k, v)) = h.split_once(':') {
                 if k.trim().eq_ignore_ascii_case("content-length") {
-                    content_length = v.trim().parse().unwrap_or(0);
+                    match v.trim().parse::<usize>() {
+                        Ok(len) => content_length = len,
+                        Err(_) => bad_content_length = true,
+                    }
                 }
             }
         }
@@ -917,8 +1512,20 @@ fn handle_client(stream: TcpStream, state: &mut BridgeState) {
             write_http_response(&mut writer, "200 OK", &health);
             return;
         }
+        if !trimmed.starts_with("POST ") {
+            write_http_response(&mut writer, "405 Method Not Allowed", r#"{"error":"Method not allowed"}"#);
+            return;
+        }
+        if bad_content_length {
+            write_http_response(&mut writer, "400 Bad Request", r#"{"error":"Invalid Content-Length"}"#);
+            return;
+        }
+        if content_length > MAX_HTTP_BODY_BYTES {
+            write_http_response(&mut writer, "413 Payload Too Large", r#"{"error":"Payload exceeds 10 MiB limit"}"#);
+            return;
+        }
 
-        let mut body_buf = vec![0u8; content_length.min(10 * 1024 * 1024)];
+        let mut body_buf = vec![0u8; content_length];
         if content_length > 0 && reader.read_exact(&mut body_buf).is_err() {
             write_http_response(&mut writer, "400 Bad Request", r#"{"error":"Incomplete body"}"#);
             return;
@@ -931,6 +1538,7 @@ fn handle_client(stream: TcpStream, state: &mut BridgeState) {
     }
 
     // Raw newline-delimited TCP JSON-RPC mode (used by Godot 4 client & TCP tests)
+    let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(60)));
     let first_resp = dispatch_json(trimmed, state);
     if let Ok(encoded) = serde_json::to_string(&first_resp) {
         if writer.write_all(encoded.as_bytes()).is_err() || writer.write_all(b"\n").is_err() {

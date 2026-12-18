@@ -56,6 +56,10 @@ pub struct MatchPlayer {
     // Off-the-ball run commitment
     pub active_run_target: Option<Vec2>,
     pub active_run_timer: f32,
+
+    /// Pre-match form variance rolled deterministically from `personality.consistency`.
+    /// Centered at 0.0 (typical range -0.14..+0.18; upper tail represents an inspired display).
+    pub matchday_form: f32,
 }
 
 impl MatchPlayer {
@@ -103,6 +107,7 @@ impl MatchPlayer {
             is_on_pitch: true,
             active_run_target: None,
             active_run_timer: 0.0,
+            matchday_form: 0.0,
         }
     }
 
@@ -148,7 +153,7 @@ impl MatchPlayer {
         } else {
             0.0
         };
-        (base + home_bonus - fatigue_pen).clamp(0.05, 1.0)
+        (base + home_bonus + self.matchday_form * 0.70 - fatigue_pen).clamp(0.05, 1.0)
     }
 
     /// Move player continuously toward `target` with realistic acceleration,
@@ -239,7 +244,7 @@ impl MatchPlayer {
             self.facing = wrap_angle(self.facing + diff.clamp(-max_turn, max_turn));
         }
 
-        // Stamina dynamics calibrated over 90 minutes (5400s):
+        // Stamina dynamics calibrated over 90 game minutes (15 real-time seconds/min = 1350s):
         // High-stamina (18) outfield player finishes around 60-72% stamina;
         // low-stamina (8) player in high press drops to 38-52% by minute 75 (triggering subs!).
         let speed_ratio = (new_speed / hard_max.max(1.0)).clamp(0.0, 1.0);
@@ -248,7 +253,7 @@ impl MatchPlayer {
         let gk_mult = if self.is_gk() { 0.20 } else { 1.0 };
 
         if speed_ratio > 0.20 {
-            let base_drain = (0.000040 + 0.00020 * speed_ratio * speed_ratio)
+            let base_drain = (0.000160 + 0.00080 * speed_ratio * speed_ratio)
                 * (1.35 - stam_attr * 0.50)
                 * work_rate_cost
                 * pressing_stamina_mult
@@ -256,7 +261,7 @@ impl MatchPlayer {
             self.stamina = (self.stamina - base_drain * dt).clamp(0.18, 1.0);
         } else {
             // Mild aerobic recovery while standing/walking
-            let rec = (0.000008 + stam_attr * 0.000009) * dt;
+            let rec = (0.000032 + stam_attr * 0.000036) * dt;
             self.stamina = (self.stamina + rec).min(0.95);
         }
     }

@@ -33,6 +33,8 @@ pub struct TeamMatchStats {
     pub offsides: u32,
     pub ppda: f32,
     pub avg_defensive_line_x: f32,
+    #[serde(default)]
+    pub field_tilt_pct: f32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -64,6 +66,12 @@ pub struct PlayerMatchStats {
     pub yellow_card: bool,
     pub red_card: bool,
     pub rating: f32,
+    #[serde(default)]
+    pub avg_x: f32,
+    #[serde(default)]
+    pub avg_y: f32,
+    #[serde(default)]
+    pub touches: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -79,6 +87,26 @@ pub struct MatchTelemetry {
     pub home_def_line_samples: u32,
     pub away_def_line_x_sum: f64,
     pub away_def_line_samples: u32,
+    /// 12x8 (96-cell) spatial possession heatmaps normalized to each team's left-to-right attacking frame.
+    #[serde(default)]
+    pub home_heatmap: Vec<u32>,
+    #[serde(default)]
+    pub away_heatmap: Vec<u32>,
+    #[serde(default)]
+    pub home_final_third_ticks: u32,
+    #[serde(default)]
+    pub away_final_third_ticks: u32,
+    /// Per-player normalized attacking-frame position sums: player_id -> (sum_x, sum_y, samples)
+    #[serde(default)]
+    pub player_pos_sums: BTreeMap<String, (f64, f64, u32)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PassNetworkLink {
+    pub team: TeamSide,
+    pub from_id: String,
+    pub to_id: String,
+    pub count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +136,12 @@ pub struct MatchStatsReport {
     pub away: TeamMatchStats,
     pub players: BTreeMap<String, PlayerMatchStats>,
     pub shots_log: Vec<ShotLogEntry>,
+    #[serde(default)]
+    pub pass_network: Vec<PassNetworkLink>,
+    #[serde(default)]
+    pub home_heatmap: Vec<u32>,
+    #[serde(default)]
+    pub away_heatmap: Vec<u32>,
 }
 
 /// Strictly derives all team and player statistics from simulated `MatchEvent` logs
@@ -139,6 +173,7 @@ pub fn aggregate_match_stats(
     let mut home_pass_len_sum = 0.0_f32;
     let mut away_pass_len_sum = 0.0_f32;
     let mut shots_log: Vec<ShotLogEntry> = Vec::new();
+    let mut pass_pairs: BTreeMap<(TeamSide, String, String), u32> = BTreeMap::new();
 
     for ev in events {
         let team_stats = match ev.team {
@@ -149,6 +184,7 @@ pub fn aggregate_match_stats(
 
         match &ev.kind {
             MatchEventKind::Pass {
+                target_player_id,
                 end_pos,
                 completed,
                 progressive,
@@ -164,6 +200,16 @@ pub fn aggregate_match_stats(
                 }
                 if *completed {
                     team_stats.passes_completed += 1;
+                    if let (Some(src), Some(dst)) = (p_id, target_player_id.as_deref()) {
+                        if src != dst {
+                            let (a, b) = if src < dst {
+                                (src.to_string(), dst.to_string())
+                            } else {
+                                (dst.to_string(), src.to_string())
+                            };
+                            *pass_pairs.entry((ev.team, a, b)).or_insert(0) += 1;
+                        }
+                    }
                 }
                 if *progressive && *completed {
                     team_stats.progressive_passes += 1;
@@ -289,17 +335,26 @@ pub fn aggregate_match_stats(
                 assist_player_id, ..
             } => {
                 team_stats.goals += 1;
-                if let Some(last_shot) = shots_log.iter_mut().rev().find(|s| s.team == ev.team) {
-                    last_shot.is_goal = true;
-                }
                 if let Some(id) = p_id {
+                    // Only flag matching recent shot & credit player goal when scorer belongs to scoring team (not own goal)
                     if let Some(ps) = players.get_mut(id) {
-                        ps.goals += 1;
+                        if ps.team == Some(ev.team) {
+                            ps.goals += 1;
+                            if let Some(last_shot) = shots_log
+                                .iter_mut()
+                                .rev()
+                                .find(|s| s.team == ev.team && ev.minute.saturating_sub(s.minute) <= 1)
+                            {
+                                last_shot.is_goal = true;
+                            }
+                        }
                     }
                 }
                 if let Some(assist_id) = assist_player_id {
                     if let Some(ps) = players.get_mut(assist_id) {
-                        ps.assists += 1;
+                        if ps.team == Some(ev.team) {
+                            ps.assists += 1;
+                        }
                     }
                 }
             }
@@ -377,8 +432,31 @@ pub fn aggregate_match_stats(
             (telemetry.away_def_line_x_sum / telemetry.away_def_line_samples as f64) as f32;
     }
 
-    // Compute event-driven player ratings (1.0 .. 10.0)
+    // Territory / Field Tilt (% of final-third possession share)
+    let total_ft = telemetry.home_final_third_ticks + telemetry.away_final_third_ticks;
+    if total_ft > 0 {
+        home.field_tilt_pct = (telemetry.home_final_third_ticks as f32 / total_ft as f32) * 100.0;
+        away.field_tilt_pct = 100.0 - home.field_tilt_pct;
+    } else {
+        home.field_tilt_pct = 50.0;
+        away.field_tilt_pct = 50.0;
+    }
+
+    // Compute event-driven player ratings (1.0 .. 10.0) & average attacking-frame positions
     for ps in players.values_mut() {
+        ps.touches = ps.passes_attempted
+            + ps.shots
+            + ps.dribbles_attempted
+            + ps.tackles_attempted
+            + ps.interceptions
+            + ps.clearances
+            + ps.saves;
+        if let Some(&(sx, sy, cnt)) = telemetry.player_pos_sums.get(&ps.player_id) {
+            if cnt > 0 {
+                ps.avg_x = (sx / cnt as f64) as f32;
+                ps.avg_y = (sy / cnt as f64) as f32;
+            }
+        }
         let mut r = 6.2_f32;
         r += ps.goals as f32 * 1.15;
         r += ps.assists as f32 * 0.72;
@@ -426,10 +504,35 @@ pub fn aggregate_match_stats(
         ps.rating = (r * 10.0).round().clamp(10.0, 100.0) / 10.0;
     }
 
+    let pass_network: Vec<PassNetworkLink> = pass_pairs
+        .into_iter()
+        .filter(|(_, count)| *count >= 2)
+        .map(|((team, from_id, to_id), count)| PassNetworkLink {
+            team,
+            from_id,
+            to_id,
+            count,
+        })
+        .collect();
+
+    let home_heatmap = if telemetry.home_heatmap.len() == 96 {
+        telemetry.home_heatmap.clone()
+    } else {
+        vec![0; 96]
+    };
+    let away_heatmap = if telemetry.away_heatmap.len() == 96 {
+        telemetry.away_heatmap.clone()
+    } else {
+        vec![0; 96]
+    };
+
     MatchStatsReport {
         home,
         away,
         players,
         shots_log,
+        pass_network,
+        home_heatmap,
+        away_heatmap,
     }
 }

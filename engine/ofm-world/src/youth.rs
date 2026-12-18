@@ -162,6 +162,8 @@ pub fn generate_youth_intake_for_club(
                 release_clause: None,
                 is_loan: false,
                 loan_from_club_id: None,
+                loan_original_wage: None,
+                loan_original_expiry: None,
             },
             development: DevelopmentProfile {
                 true_potential_ceiling: ceiling,

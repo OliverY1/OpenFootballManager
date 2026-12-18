@@ -1,54 +1,63 @@
-# Data Schema & Modding Specification (v0.1.0)
+# Data Schema & Persistence Specification (v1.0.0)
 
-Open Football Manager uses two clean persistence formats:
-1. **JSON Data Packs** (`data/<pack_name>/`) for defining leagues, clubs, managers, and players.
-2. **SQLite Databases** (`saves/<slot>.db`) for saving and loading active careers.
+Open Football Manager uses two clean, open persistence formats:
+1. **JSON Data Packs** (`data/<pack_name>/`) for defining competitions, clubs, AI managers, and players.
+2. **SQLite Career Saves** (`saves/<slot>.db`) with WAL checkpointing and 3 rolling backups (`.bak1`–`.bak3`).
+
+For a step-by-step modding guide and CLI validation workflow, see [MODDING.md](MODDING.md).
 
 ---
 
 ## 1. JSON World Data Pack Layout
 
-```
-data/default_world/
-├── world.json      # World metadata, competition definition, season config
-├── clubs.json      # Clubs, stadiums, finances, AI managers, recruitment profiles
-└── players.json    # Complete player database with attributes, contracts, histories
+```text
+data/<pack_id>/
+├── world.json      # World metadata, competition pyramid & season config
+├── clubs.json      # Clubs, stadiums, finances, coaching staff, AI managers, recruitment
+└── players.json    # Complete player database with 33 attributes, contracts & histories
 ```
 
 ### `world.json`
-- `id`: unique pack identifier (e.g. `"default_world"`)
-- `name`, `version`, `author`, `description`
-- `start_date`: ISO-8601 date (`"2026-08-01"`)
-- `competition`: `{ id, name, country, tier, rounds, promotion_spots, relegation_spots, tie_breakers }`
+- `id`: unique pack identifier (must be a single safe directory name)
+- `name`, `version`, `author`, `description`, `start_date` (`YYYY-MM-DD`)
+- `competition`: primary top-tier `Competition` definition
+- `competitions`: optional array of multi-tier `Competition` objects (`id`, `name`, `country`, `tier`, `promotion_spots`, `continental_spots`, `relegation_spots`, `tie_breakers`, `current_season`)
 
 ### `clubs.json`
-Array of `ClubSeed` objects:
-- Identity: `id`, `name`, `short_name`, `country`, `primary_color`, `secondary_color`
-- Infrastructure: `stadium_name`, `stadium_capacity`, `training_facilities` (1–20), `youth_facilities` (1–20), `supporter_base`
-- Status & Finance: `reputation` (1–10000), `balance`, `wage_budget`, `transfer_budget`, `board_expectation`
-- AI Manager: `manager` (`name`, `nationality`, `preferred_formation`, `mentality`, `pressing`, `directness`, `risk_tolerance`, `youth_preference`, `adaptability`)
-- Recruitment philosophy: `target_age_min`, `target_age_max`, `prefer_domestic`, `buy_low_sell_high`
+- Identity: `id`, `name`, `short_name`, `country`, `league_id`, `primary_color` (`#RRGGBB`), `secondary_color` (`#RRGGBB`)
+- Infrastructure: `stadium_name`, `stadium_capacity`, `supporter_base`, `training_facilities` (1–20), `youth_facilities` (1–20)
+- Status & Finances: `reputation` (1–10000), `finances` (`balance`, `wage_budget_weekly`, `transfer_budget`, `season_ticket_revenue`, `broadcast_revenue`, `commercial_revenue`), `board_expectation`
+- Coaching Staff (`staff`): `head_coach_rating`, `attacking_coach`, `defensive_coach`, `fitness_coach`, `goalkeeping_coach`, `chief_scout`, `head_of_youth` (1–20)
+- AI Manager (`manager`) & Recruitment (`recruitment`): preferred/secondary formations, mentality/pressing/directness biases, risk tolerance, youth preference, adaptability, target age range
 
 ### `players.json`
-Array of `PlayerSeed` objects:
-- Bio: `id`, `name`, `date_of_birth`, `nationality`, `club_id` (nullable for free agents), `shirt_number`, `position`, `secondary_positions`, `preferred_foot`, `height_cm`, `weight_kg`
-- Attributes (1–20 scale):
-  - `technical`: `finishing`, `passing`, `first_touch`, `dribbling`, `crossing`, `tackling`, `heading`, `long_shots`, `technique`, `goalkeeping_reflexes`, `goalkeeping_handling`, `goalkeeping_positioning`
-  - `physical`: `acceleration`, `pace`, `stamina`, `strength`, `agility`, `balance`, `jumping`
-  - `mental`: `decisions`, `anticipation`, `vision`, `composure`, `positioning`, `concentration`, `teamwork`, `work_rate`, `off_the_ball`
-- Personality (1–20): `professionalism`, `ambition`, `determination`, `consistency`, `temperament`
-- Development: `true_potential_ceiling` (hidden from user; exposed only via noisy scout ranges), `development_curve`
-- Contract: `weekly_wage`, `expiry_year`, `release_clause`
+- Bio: `id`, `name`, `date_of_birth`, `nationality`, `club_id` (`null` for free agents), `shirt_number`, `position`, `secondary_positions`, `preferred_foot`, `height_cm`, `weight_kg`
+- **33 Attributes on a strict 1–20 scale** (all validated by `validate_data_pack`):
+  - `technical` (12): `finishing`, `passing`, `first_touch`, `dribbling`, `crossing`, `tackling`, `heading`, `long_shots`, `technique`, `gk_reflexes`, `gk_handling`, `gk_positioning`
+  - `physical` (7): `acceleration`, `pace`, `stamina`, `strength`, `agility`, `balance`, `jumping`
+  - `mental` (9): `decisions`, `anticipation`, `vision`, `composure`, `positioning`, `concentration`, `teamwork`, `work_rate`, `off_the_ball`
+  - `personality` (5): `professionalism`, `ambition`, `determination`, `consistency`, `temperament`
+- `contract`: `weekly_wage`, `expiry_year`, `release_clause`, `is_loan`, `loan_from_club_id`, plus optional `loan_original_wage` / `loan_original_expiry` (preserved on loan return)
+- `development`: hidden `true_potential_ceiling`, `peak_age`, `development_rate`, `growth_accumulator`, `scout_confidence`, `scout_noise_seed`
 
 ---
 
 ## 2. SQLite Career Save Schema (`schema_version = 1`)
 
-Each career save is a self-contained SQLite file stored in `saves/<save_name>.db` with WAL mode enabled:
+Each career save is a self-contained SQLite database stored in `saves/<slot>.db` (`PRAGMA journal_mode = WAL`, checkpointed via `PRAGMA wal_checkpoint(TRUNCATE)` before and after rolling `.bak1`–`.bak3` backup rotation):
 
-- `save_meta`: key-value metadata (`schema_version`, `game_version`, `save_name`, `user_club_id`, `current_date`, `season`, `seed`, `updated_at`)
-- `world_snapshots`: serialized canonical `WorldState` JSON document with checksum integrity verification
-- `match_history`: indexed table of completed matches (`fixture_id`, `matchday`, `home_club_id`, `away_club_id`, `home_goals`, `away_goals`, `home_xg`, `away_xg`, `stats_json`, `events_json`) for fast querying and Python analytics inspection
-- `transfer_ledger`: indexed log of completed transfers and loans (`id`, `date`, `player_id`, `from_club_id`, `to_club_id`, `fee`, `is_loan`, `weekly_wage`)
+- `save_meta`: key-value metadata (`schema_version`, `game_version`, `slot_name`, `user_club_id`, `user_club_name`, `current_date`, `current_matchday`, `season`, `seed`, `updated_at`)
+- `world_snapshots`: serialized canonical `WorldState` JSON snapshot (`#[serde(default)]` on all evolved fields for forward/backward save compatibility)
+- `match_history`: indexed table of completed matches (`fixture_id`, `matchday`, `date`, `home_club_id`, `away_club_id`, `home_goals`, `away_goals`, `home_xg`, `away_xg`, `stats_json`)
+- `transfer_ledger`: indexed log of completed transfers and loans (`id`, `date`, `player_id`, `player_name`, `from_club_id`, `to_club_id`, `fee`, `weekly_wage`, `is_loan`)
 
-Because `match_history` and `transfer_ledger` are stored in normalized relational tables alongside the canonical snapshot, researchers can inspect any saved career directly with `sqlite3` or Python!
+---
+
+## 3. Google Drive Cloud Save Sync (`app/electron/gdrive.cjs`)
+
+When the player chooses **Google Drive** as their save destination:
+- The engine writes and WAL-checkpoints `saves/<slot>.db` locally first.
+- Electron uploads the binary `.db` file via Google Drive API v3 (`multipart/related`) into a dedicated `OpenFootballManager/` folder in the user's Google Drive using the privacy-minimal `https://www.googleapis.com/auth/drive.file` scope (OAuth 2.0 PKCE).
+- Club name, season, matchday, and date are stored in Drive `appProperties` for instant Start Screen listing without downloading every database.
+- Downloading a Drive save validates the `SQLite format 3` header, backs up any existing local `<slot>.db` to `.bak1`, writes atomically, and loads via `ofm-bridge`.
+- Credentials (`saves/.gdrive_config.json`, `saves/.gdrive_auth.json`) are stored locally with `0600` permissions inside the gitignored `saves/` directory.

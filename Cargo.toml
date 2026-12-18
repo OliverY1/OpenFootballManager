@@ -13,11 +13,11 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
 authors = ["Open Football Manager Contributors"]
-repository = "https://github.com/open-football-manager/open-football-manager"
+repository = "https://github.com/OliverY1/OpenFootballManager"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }

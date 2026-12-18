@@ -1,5 +1,5 @@
 use ofm_core::{Club, Player, Position, TeamSide};
-use ofm_match::{MatchEngine, MAX_SUBS_PER_TEAM};
+use ofm_match::{MatchEngine, TeamTalkKind, MAX_SUBS_PER_TEAM};
 use ofm_tactics::{
     DefensiveLine, Mentality, PassingDirectness, PlayingWidth, PressingIntensity, TeamInstructions,
     TeamTactics, Tempo,
@@ -82,41 +82,89 @@ pub fn build_ai_tactics(
         offside_trap: press_level >= 1 && mgr.tactical_knowledge >= 14,
     };
 
+    // Underdog Giant-Killing Tactical Blueprint: when facing a massive favorite, defend in a
+    // compact low-block out of possession and break fast with high-tempo direct counterattacks!
+    if rep_diff <= -1200 {
+        tactics.instructions.mentality = Mentality::Balanced;
+        tactics.instructions.defensive_line = DefensiveLine::Low;
+        tactics.instructions.pressing_intensity = PressingIntensity::LowBlock;
+        tactics.instructions.passing_directness = PassingDirectness::Direct;
+        tactics.instructions.tempo = Tempo::High;
+        tactics.instructions.counter_attack = true;
+        tactics.instructions.play_out_from_back = false;
+        tactics.instructions.offside_trap = false;
+        tactics.set_oop_formation(Some("5-3-2"));
+    }
+
     tactics.auto_pick_lineup(squad);
     tactics
 }
 
-/// Evaluates an in-progress match for an AI-managed side and executes realistic
-/// in-game tactical adjustments and fatigue/tactical substitutions.
+/// Evaluates an in-progress match for an AI-managed side (or user's Assistant Manager
+/// when simulating to Full Time) and executes realistic team talks, tactical adjustments,
+/// and fatigue/tactical substitutions symmetrically.
 pub fn run_ai_in_match_management(engine: &mut MatchEngine, side: TeamSide, club: &Club) {
-    let minute = engine.match_minute();
-    if minute < 55 || engine.is_finished() {
+    if engine.is_finished() {
         return;
     }
-
+    let minute = engine.match_minute();
     let (own_score, opp_score, subs_used) = match side {
         TeamSide::Home => (engine.home_score, engine.away_score, engine.home_subs_used),
         TeamSide::Away => (engine.away_score, engine.home_score, engine.away_subs_used),
     };
     let score_diff = own_score as i32 - opp_score as i32;
 
-    // 1. Tactical adjustment around minute 65 and 78 based on scoreline
-    if minute == 65 || minute == 78 {
+    // 0. Symmetric Half-Time team talk & 2nd-half touchline shout (range-checked so multi-minute steps never miss)
+    if (45..=49).contains(&minute) {
+        let talk = if score_diff <= -2 {
+            TeamTalkKind::FireUp
+        } else if score_diff == -1 {
+            TeamTalkKind::DemandMore
+        } else if score_diff == 0 {
+            TeamTalkKind::Encourage
+        } else if score_diff == 1 {
+            TeamTalkKind::Focus
+        } else {
+            TeamTalkKind::Praise
+        };
+        let _ = engine.apply_team_talk(side, talk);
+    } else if (70..=75).contains(&minute) {
+        let shout = if score_diff < 0 {
+            TeamTalkKind::FireUp
+        } else if score_diff == 1 {
+            TeamTalkKind::CalmDown
+        } else {
+            TeamTalkKind::Focus
+        };
+        let _ = engine.apply_team_talk(side, shout);
+    }
+
+    if minute < 55 {
+        return;
+    }
+
+    // 1. Tactical adjustment around minute 65 and 78 based on scoreline (range-checked for multi-min steps)
+    if (64..=67).contains(&minute) || (77..=81).contains(&minute) {
         let mut tactics = match side {
             TeamSide::Home => engine.home_tactics.clone(),
             TeamSide::Away => engine.away_tactics.clone(),
         };
         if score_diff < 0 {
             // Chasing a goal: raise mentality, tempo, and press
-            tactics.instructions.mentality = if minute >= 78 {
+            let target_ment = if minute >= 77 {
                 Mentality::VeryAttacking
             } else {
                 Mentality::Attacking
             };
-            tactics.instructions.pressing_intensity = PressingIntensity::HighPress;
-            tactics.instructions.tempo = Tempo::High;
-            engine.apply_tactics(side, tactics);
-        } else if score_diff == 1 && minute >= 78 && club.manager.risk_tolerance < 0.70 {
+            if tactics.instructions.mentality != target_ment {
+                tactics.instructions.mentality = target_ment;
+                tactics.instructions.pressing_intensity = PressingIntensity::HighPress;
+                tactics.instructions.tempo = Tempo::High;
+                engine.apply_tactics(side, tactics);
+            }
+        } else if score_diff == 1 && minute >= 77 && club.manager.risk_tolerance < 0.70
+            && tactics.instructions.mentality != Mentality::Defensive
+        {
             // Protecting a narrow lead late on
             tactics.instructions.mentality = Mentality::Defensive;
             tactics.instructions.defensive_line = DefensiveLine::Low;
@@ -127,12 +175,13 @@ pub fn run_ai_in_match_management(engine: &mut MatchEngine, side: TeamSide, club
         }
     }
 
-    // 2. Fatigue / tactical substitutions at realistic intervals (mins 60, 70, 78, 84)
+    // 2. Fatigue / tactical substitutions at realistic intervals (incl. Extra Time)
     let target_subs_by_minute = match minute {
         60..=69 => 1,
         70..=77 => 2,
         78..=83 => 3,
         84..=95 => 4,
+        96..=125 => 5,
         _ => 0,
     };
 
@@ -169,9 +218,13 @@ pub fn run_ai_in_match_management(engine: &mut MatchEngine, side: TeamSide, club
         TeamSide::Away => &engine.away_bench,
     };
 
-    // Pick best matching substitute from bench (prefer attacking sub if trailing)
-    let desired_pos = if score_diff < 0 && minute >= 70 && out_pos.category() != ofm_core::PositionCategory::Forward {
-        Position::ST
+    // Pick best matching substitute from bench: never put a striker into a defensive slot!
+    // When trailing late, upgrade an attacking/midfield slot to a forward, but replace defenders like-for-like.
+    let desired_pos = if score_diff < 0
+        && minute >= 70
+        && out_pos.category() == ofm_core::PositionCategory::Midfielder
+    {
+        Position::AM
     } else {
         out_pos
     };
@@ -201,11 +254,31 @@ pub fn evaluate_transfer_offer_for_seller(
     is_loan: bool,
     current_year: u32,
 ) -> (bool, String) {
+    if offered_fee < 0 {
+        return (false, "Invalid negative transfer fee.".to_string());
+    }
+    if seller_squad.len() <= 16 {
+        return (
+            false,
+            format!(
+                "{} cannot afford to lose {} with only {} players in their squad.",
+                seller.name,
+                player.name,
+                seller_squad.len()
+            ),
+        );
+    }
     let market_val = player.market_value(current_year, seller.reputation);
     let same_pos_count = seller_squad
         .iter()
         .filter(|p| p.position == player.position)
         .count();
+    if player.position == Position::GK && same_pos_count <= 2 {
+        return (
+            false,
+            format!("{} refuse to weaken their goalkeeper department.", seller.name),
+        );
+    }
 
     if is_loan {
         // Only loan out fringe or young players if depth allows
@@ -261,4 +334,97 @@ pub fn evaluate_transfer_offer_for_seller(
             ),
         )
     }
+}
+
+/// Analyzes an AI club's current squad depth and quality relative to its reputation
+/// and returns the highest-priority positional need (if any) for transfer recruitment.
+pub fn identify_ai_transfer_need(club: &Club, squad: &[Player]) -> Option<Position> {
+    if squad.len() >= 29 {
+        return None;
+    }
+
+    // Target baseline CA expected for a starter at this club's stature
+    let target_ca = (88.0 + (club.reputation as f32 / 10_000.0) * 62.0).clamp(95.0, 152.0);
+
+    let groups: &[(&[Position], usize, Position)] = &[
+        (&[Position::GK], 2, Position::GK),
+        (&[Position::CB], 4, Position::CB),
+        (&[Position::LB, Position::LWB], 2, Position::LB),
+        (&[Position::RB, Position::RWB], 2, Position::RB),
+        (&[Position::DM], 2, Position::DM),
+        (&[Position::CM], 3, Position::CM),
+        (&[Position::AM, Position::LM, Position::RM], 2, Position::AM),
+        (&[Position::LW], 2, Position::LW),
+        (&[Position::RW], 2, Position::RW),
+        (&[Position::ST], 2, Position::ST),
+    ];
+
+    let mut best_need: Option<(f32, Position)> = None;
+    for &(positions, min_depth, recruit_pos) in groups {
+        let mut group_cas: Vec<u8> = squad
+            .iter()
+            .filter(|p| positions.contains(&p.position))
+            .map(|p| p.current_ability())
+            .collect();
+        group_cas.sort_unstable_by(|a, b| b.cmp(a));
+
+        let count = group_cas.len();
+        let top_ca = group_cas.first().copied().unwrap_or(60) as f32;
+        let depth_deficit = if count < min_depth {
+            (min_depth - count) as f32 * 22.0
+        } else {
+            0.0
+        };
+        let quality_deficit = (target_ca - top_ca).max(0.0);
+        let score = depth_deficit + quality_deficit;
+
+        if score > 6.0 && best_need.map(|(s, _)| score > s).unwrap_or(true) {
+            best_need = Some((score, recruit_pos));
+        }
+    }
+
+    best_need.map(|(_, pos)| pos)
+}
+
+/// Scores how suitable a transfer target is for a specific AI buying club based on
+/// positional fit, recruitment philosophy (age range, youth focus), and financial feasibility.
+pub fn score_ai_transfer_target(
+    buyer: &Club,
+    needed_pos: Position,
+    candidate: &Player,
+    estimated_fee: i64,
+    current_year: u32,
+) -> Option<f32> {
+    if candidate.position != needed_pos && candidate.position_familiarity(needed_pos) < 0.65 {
+        return None;
+    }
+    if estimated_fee > buyer.finances.transfer_budget {
+        return None;
+    }
+
+    let age = candidate.age_in_year(current_year);
+    if age > 33 {
+        return None;
+    }
+    let ca = candidate.current_ability() as f32;
+    let target_ca = (88.0 + (buyer.reputation as f32 / 10_000.0) * 62.0).clamp(95.0, 152.0);
+    // Avoid buying players massively below club level or unrealistically above club reputation
+    if ca < target_ca - 16.0 || ca > target_ca + 18.0 {
+        return None;
+    }
+
+    let mut score = ca;
+    if age >= buyer.recruitment.target_age_min as u32 && age <= buyer.recruitment.target_age_max as u32 {
+        score += 12.0;
+    }
+    if age <= 22 && buyer.recruitment.youth_focus > 0.55 {
+        score += 14.0 * buyer.recruitment.youth_focus;
+    }
+    if candidate.club_id.is_none() {
+        score += 10.0; // Free agents are attractive value
+    }
+    if candidate.position == needed_pos {
+        score += 8.0;
+    }
+    Some(score)
 }

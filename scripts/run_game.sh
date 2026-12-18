@@ -25,6 +25,6 @@ if [[ ! -d "dist" ]]; then
     npm run build
 fi
 
-echo "Launching Open Football Manager v0.4.0..."
+echo "Launching Open Football Manager v1.0.0..."
 unset ELECTRON_RUN_AS_NODE
 exec npx electron .

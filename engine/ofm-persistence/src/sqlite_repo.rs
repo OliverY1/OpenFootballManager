@@ -92,11 +92,46 @@ pub fn save_slot_path(saves_dir: &Path, slot_name: &str) -> PathBuf {
     saves_dir.join(format!("{}.db", sanitize_slot_name(slot_name)))
 }
 
+/// Rotates up to 3 rolling backup snapshots (`.bak1`, `.bak2`, `.bak3`) before overwriting
+/// an existing career save so multi-season careers are protected against accidental loss.
+fn rotate_save_backups(db_path: &Path) {
+    if !db_path.exists() {
+        return;
+    }
+    let bak = |n: u8| -> PathBuf { PathBuf::from(format!("{}.bak{}", db_path.display(), n)) };
+    let b3 = bak(3);
+    let b2 = bak(2);
+    let b1 = bak(1);
+    if b3.exists() {
+        let _ = fs::remove_file(&b3);
+    }
+    if b2.exists() {
+        let _ = fs::rename(&b2, &b3);
+    }
+    if b1.exists() {
+        let _ = fs::rename(&b1, &b2);
+    }
+    let _ = fs::copy(db_path, &b1);
+}
+
+/// Flushes any pending SQLite WAL frames into the main database file so rolling backups
+/// (`.bak1`–`.bak3`) always contain a complete, self-contained snapshot.
+fn checkpoint_wal(db_path: &Path) {
+    if !db_path.exists() {
+        return;
+    }
+    if let Ok(conn) = Connection::open(db_path) {
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
 /// Saves a full `WorldState` into a self-contained SQLite database with indexed
 /// match_history and transfer_ledger tables for analytics & inspection.
 pub fn save_career(saves_dir: &Path, slot_name: &str, world: &WorldState) -> Result<PathBuf, SaveError> {
     fs::create_dir_all(saves_dir)?;
     let db_path = save_slot_path(saves_dir, slot_name);
+    checkpoint_wal(&db_path);
+    rotate_save_backups(&db_path);
     let mut conn = Connection::open(&db_path)?;
     init_schema(&conn)?;
 
@@ -134,7 +169,8 @@ pub fn save_career(saves_dir: &Path, slot_name: &str, world: &WorldState) -> Res
         params![world_json, now],
     )?;
 
-    // Sync indexed match history
+    // Sync indexed match history (clear stale rows when overwriting an existing slot)
+    tx.execute("DELETE FROM match_history", [])?;
     for rec in world.completed_matches.values() {
         let stats_json = serde_json::to_string(&rec.stats)?;
         tx.execute(
@@ -157,6 +193,7 @@ pub fn save_career(saves_dir: &Path, slot_name: &str, world: &WorldState) -> Res
     }
 
     // Sync indexed transfer ledger
+    tx.execute("DELETE FROM transfer_ledger", [])?;
     for tr in &world.transfers {
         tx.execute(
             "INSERT OR REPLACE INTO transfer_ledger
@@ -177,11 +214,15 @@ pub fn save_career(saves_dir: &Path, slot_name: &str, world: &WorldState) -> Res
     }
 
     tx.commit()?;
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     Ok(db_path)
 }
 
 pub fn load_career(saves_dir: &Path, slot_name: &str) -> Result<WorldState, SaveError> {
     let db_path = save_slot_path(saves_dir, slot_name);
+    if !db_path.exists() {
+        return Err(SaveError::Corrupted);
+    }
     let conn = Connection::open(&db_path)?;
     let world_json: String = conn
         .query_row(
@@ -259,6 +300,22 @@ mod tests {
         assert_eq!(loaded.clubs.len(), world.clubs.len());
         assert_eq!(loaded.players.len(), world.players.len());
         assert_eq!(loaded.fixtures.len(), world.fixtures.len());
+
+        // Missing save slot must return Err without creating an empty .db file
+        assert!(load_career(&tmp_dir, "does_not_exist").is_err());
+        assert!(!save_slot_path(&tmp_dir, "does_not_exist").exists());
+
+        // Second save checkpoints WAL and rotates a complete loadable .bak1 backup
+        save_career(&tmp_dir, "test_slot", &world).unwrap();
+        let bak1 = PathBuf::from(format!("{}.bak1", save_slot_path(&tmp_dir, "test_slot").display()));
+        assert!(bak1.exists());
+        let bak_conn = Connection::open(&bak1).unwrap();
+        let bak_json: String = bak_conn
+            .query_row("SELECT world_json FROM world_snapshots WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        let bak_world: WorldState = serde_json::from_str(&bak_json).unwrap();
+        assert_eq!(bak_world.seed, world.seed);
+
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -1,14 +1,36 @@
+use crate::training::{IndividualFocus, TeamTrainingFocus, TrainingSchedule};
 use ofm_core::{Club, DeterministicRng, Player, Position};
 
-/// Simulates monthly player development and age-related physical decline.
-/// Accounts for age, hidden potential ceiling, playing minutes, coaching quality,
-/// training facilities, personality (professionalism/determination), and injuries.
+/// Simulates monthly player development using default Balanced training schedule.
 pub fn apply_monthly_development(
     player: &mut Player,
     club: Option<&Club>,
     current_year: u32,
     rng: &mut DeterministicRng,
 ) {
+    let default_sched = TrainingSchedule::default();
+    let _ = apply_monthly_development_with_training(
+        player,
+        club,
+        &default_sched,
+        IndividualFocus::Balanced,
+        current_year,
+        rng,
+    );
+}
+
+/// Simulates monthly player development driven by age, hidden potential ceiling,
+/// playing minutes, coaching quality, facilities, personality, team training schedule,
+/// and individual training focus. Returns `Some((attribute_label, new_value))` when
+/// an attribute genuinely increases by +1.
+pub fn apply_monthly_development_with_training(
+    player: &mut Player,
+    club: Option<&Club>,
+    schedule: &TrainingSchedule,
+    individual_focus: IndividualFocus,
+    current_year: u32,
+    rng: &mut DeterministicRng,
+) -> Option<(String, u8)> {
     let age = player.age_in_year(current_year);
     let ca = player.current_ability();
     let ceiling = player.development.true_potential_ceiling;
@@ -16,11 +38,20 @@ pub fn apply_monthly_development(
     // Injured players lose sharpness and stall growth
     if player.injury_days_remaining > 10 {
         player.development.growth_accumulator -= 0.15;
-        return;
+        return None;
     }
 
+    let coach_focus_rating = club
+        .map(|c| match schedule.team_focus {
+            TeamTrainingFocus::Attacking => c.staff.attacking_coach,
+            TeamTrainingFocus::Defending => c.staff.defensive_coach,
+            TeamTrainingFocus::Physical | TeamTrainingFocus::Recovery => c.staff.fitness_coach,
+            TeamTrainingFocus::Tactical | TeamTrainingFocus::Balanced => c.staff.head_coach_rating,
+        })
+        .unwrap_or(11);
+
     let facility_factor = club
-        .map(|c| Player::norm(c.training_facilities) * 0.55 + Player::norm(c.staff.head_coach_rating) * 0.45)
+        .map(|c| Player::norm(c.training_facilities) * 0.50 + Player::norm(coach_focus_rating) * 0.50)
         .unwrap_or(0.35);
 
     let personality_factor = Player::norm(player.personality.professionalism) * 0.55
@@ -28,13 +59,19 @@ pub fn apply_monthly_development(
         + Player::norm(player.personality.ambition) * 0.15;
 
     let minutes_factor = (player.season_stats.minutes_played as f32 / 900.0).clamp(0.15, 1.15);
+    let intensity_mult = schedule.intensity.growth_multiplier();
+    let recovery_penalty = if schedule.team_focus == TeamTrainingFocus::Recovery {
+        0.78
+    } else {
+        1.0
+    };
 
     if age <= player.development.peak_age as u32 && ca < ceiling {
         let headroom = ((ceiling - ca) as f32 / 35.0).clamp(0.1, 1.5);
         let age_curve = if age <= 21 {
-            1.25
+            1.28
         } else if age <= 24 {
-            0.95
+            0.96
         } else {
             0.55
         };
@@ -43,6 +80,8 @@ pub fn apply_monthly_development(
             * headroom
             * age_curve
             * player.development.development_rate
+            * intensity_mult
+            * recovery_penalty
             * (0.55 + facility_factor * 0.55)
             * (0.60 + personality_factor * 0.55)
             * (0.50 + minutes_factor * 0.65);
@@ -50,11 +89,20 @@ pub fn apply_monthly_development(
         player.development.growth_accumulator += delta;
 
         if player.development.growth_accumulator >= 1.0 {
-            player.development.growth_accumulator -= 1.0;
-            boost_position_attribute(player, rng);
+            let before_ca = player.current_ability();
+            let (label, new_val) = boost_focused_attribute(
+                player,
+                schedule.team_focus,
+                individual_focus,
+                rng,
+            );
+            if new_val > 0 {
+                player.development.growth_accumulator -= 1.0;
+                let _ = before_ca;
+                return Some((label, new_val));
+            }
         }
     } else if age > (player.development.peak_age as u32 + 2) {
-        // Gradual physical decline in early/mid 30s, partially offset by professionalism
         let years_past = (age - player.development.peak_age as u32 - 2) as f32;
         let decline_prob = (years_past * 0.09 * (1.2 - personality_factor * 0.45)).clamp(0.03, 0.35);
         if rng.chance(decline_prob) {
@@ -66,63 +114,157 @@ pub fn apply_monthly_development(
                 player.physical.stamina = player.physical.stamina.saturating_sub(1).max(4);
             }
         }
-        // Experience still slightly sharpens mental decisions
-        if rng.chance(0.08) {
-            player.mental.decisions = (player.mental.decisions + 1).min(20);
+        if rng.chance(0.08) && player.mental.decisions < 20 {
+            player.mental.decisions += 1;
+            return Some(("Decisions".to_string(), player.mental.decisions));
         }
     }
+
+    None
 }
 
-fn boost_position_attribute(p: &mut Player, rng: &mut DeterministicRng) {
+fn inc(attr: &mut u8, label: &str) -> (String, u8) {
+    if *attr >= 20 {
+        return (label.to_string(), 0); // Signal capped attribute so caller does not log phantom +1
+    }
+    *attr += 1;
+    (label.to_string(), *attr)
+}
+
+fn boost_focused_attribute(
+    p: &mut Player,
+    team_focus: TeamTrainingFocus,
+    individual: IndividualFocus,
+    rng: &mut DeterministicRng,
+) -> (String, u8) {
+    // 65% chance to steer directly into the assigned IndividualFocus if non-Balanced
+    if individual != IndividualFocus::Balanced && rng.chance(0.65) {
+        let roll = rng.range_usize(0, 4);
+        return match individual {
+            IndividualFocus::Finishing => match roll {
+                0 => inc(&mut p.technical.finishing, "Finishing"),
+                1 => inc(&mut p.mental.composure, "Composure"),
+                2 => inc(&mut p.mental.off_the_ball, "Off The Ball"),
+                _ => inc(&mut p.technical.long_shots, "Long Shots"),
+            },
+            IndividualFocus::Playmaking => match roll {
+                0 => inc(&mut p.technical.passing, "Passing"),
+                1 => inc(&mut p.mental.vision, "Vision"),
+                2 => inc(&mut p.technical.first_touch, "First Touch"),
+                _ => inc(&mut p.mental.decisions, "Decisions"),
+            },
+            IndividualFocus::Defending => match roll {
+                0 => inc(&mut p.technical.tackling, "Tackling"),
+                1 => inc(&mut p.mental.positioning, "Positioning"),
+                2 => inc(&mut p.mental.anticipation, "Anticipation"),
+                _ => inc(&mut p.mental.concentration, "Concentration"),
+            },
+            IndividualFocus::AerialAndStrength => match roll {
+                0 => inc(&mut p.technical.heading, "Heading"),
+                1 => inc(&mut p.physical.strength, "Strength"),
+                2 => inc(&mut p.physical.jumping, "Jumping"),
+                _ => inc(&mut p.physical.balance, "Balance"),
+            },
+            IndividualFocus::PaceAndStamina => match roll {
+                0 => inc(&mut p.physical.pace, "Pace"),
+                1 => inc(&mut p.physical.acceleration, "Acceleration"),
+                2 => inc(&mut p.physical.stamina, "Stamina"),
+                _ => inc(&mut p.mental.work_rate, "Work Rate"),
+            },
+            IndividualFocus::Goalkeeping => match roll {
+                0 => inc(&mut p.technical.gk_reflexes, "GK Reflexes"),
+                1 => inc(&mut p.technical.gk_handling, "GK Handling"),
+                2 => inc(&mut p.technical.gk_positioning, "GK Positioning"),
+                _ => inc(&mut p.physical.agility, "Agility"),
+            },
+            IndividualFocus::Balanced => boost_position_attribute(p, rng),
+        };
+    }
+
+    // 40% chance to steer toward TeamTrainingFocus when non-Balanced
+    if !matches!(team_focus, TeamTrainingFocus::Balanced | TeamTrainingFocus::Recovery)
+        && p.position != Position::GK
+        && rng.chance(0.40)
+    {
+        let roll = rng.range_usize(0, 3);
+        return match team_focus {
+            TeamTrainingFocus::Attacking => match roll {
+                0 => inc(&mut p.technical.finishing, "Finishing"),
+                1 => inc(&mut p.technical.crossing, "Crossing"),
+                _ => inc(&mut p.mental.off_the_ball, "Off The Ball"),
+            },
+            TeamTrainingFocus::Defending => match roll {
+                0 => inc(&mut p.technical.tackling, "Tackling"),
+                1 => inc(&mut p.mental.positioning, "Positioning"),
+                _ => inc(&mut p.technical.heading, "Heading"),
+            },
+            TeamTrainingFocus::Tactical => match roll {
+                0 => inc(&mut p.mental.decisions, "Decisions"),
+                1 => inc(&mut p.mental.teamwork, "Teamwork"),
+                _ => inc(&mut p.technical.passing, "Passing"),
+            },
+            TeamTrainingFocus::Physical => match roll {
+                0 => inc(&mut p.physical.stamina, "Stamina"),
+                1 => inc(&mut p.physical.strength, "Strength"),
+                _ => inc(&mut p.physical.acceleration, "Acceleration"),
+            },
+            _ => boost_position_attribute(p, rng),
+        };
+    }
+
+    boost_position_attribute(p, rng)
+}
+
+fn boost_position_attribute(p: &mut Player, rng: &mut DeterministicRng) -> (String, u8) {
     let roll = rng.range_usize(0, 6);
     match p.position {
         Position::GK => match roll {
-            0 => p.technical.gk_reflexes = (p.technical.gk_reflexes + 1).min(20),
-            1 => p.technical.gk_handling = (p.technical.gk_handling + 1).min(20),
-            2 => p.technical.gk_positioning = (p.technical.gk_positioning + 1).min(20),
-            3 => p.mental.concentration = (p.mental.concentration + 1).min(20),
-            4 => p.mental.decisions = (p.mental.decisions + 1).min(20),
-            _ => p.physical.agility = (p.physical.agility + 1).min(20),
+            0 => inc(&mut p.technical.gk_reflexes, "GK Reflexes"),
+            1 => inc(&mut p.technical.gk_handling, "GK Handling"),
+            2 => inc(&mut p.technical.gk_positioning, "GK Positioning"),
+            3 => inc(&mut p.mental.concentration, "Concentration"),
+            4 => inc(&mut p.mental.decisions, "Decisions"),
+            _ => inc(&mut p.physical.agility, "Agility"),
         },
         Position::CB => match roll {
-            0 => p.technical.tackling = (p.technical.tackling + 1).min(20),
-            1 => p.mental.positioning = (p.mental.positioning + 1).min(20),
-            2 => p.technical.heading = (p.technical.heading + 1).min(20),
-            3 => p.mental.anticipation = (p.mental.anticipation + 1).min(20),
-            4 => p.physical.strength = (p.physical.strength + 1).min(20),
-            _ => p.technical.passing = (p.technical.passing + 1).min(20),
+            0 => inc(&mut p.technical.tackling, "Tackling"),
+            1 => inc(&mut p.mental.positioning, "Positioning"),
+            2 => inc(&mut p.technical.heading, "Heading"),
+            3 => inc(&mut p.mental.anticipation, "Anticipation"),
+            4 => inc(&mut p.physical.strength, "Strength"),
+            _ => inc(&mut p.technical.passing, "Passing"),
         },
         Position::LB | Position::RB | Position::LWB | Position::RWB => match roll {
-            0 => p.technical.crossing = (p.technical.crossing + 1).min(20),
-            1 => p.technical.tackling = (p.technical.tackling + 1).min(20),
-            2 => p.physical.stamina = (p.physical.stamina + 1).min(20),
-            3 => p.physical.pace = (p.physical.pace + 1).min(20),
-            4 => p.mental.positioning = (p.mental.positioning + 1).min(20),
-            _ => p.technical.passing = (p.technical.passing + 1).min(20),
+            0 => inc(&mut p.technical.crossing, "Crossing"),
+            1 => inc(&mut p.technical.tackling, "Tackling"),
+            2 => inc(&mut p.physical.stamina, "Stamina"),
+            3 => inc(&mut p.physical.pace, "Pace"),
+            4 => inc(&mut p.mental.positioning, "Positioning"),
+            _ => inc(&mut p.technical.passing, "Passing"),
         },
         Position::DM | Position::CM => match roll {
-            0 => p.technical.passing = (p.technical.passing + 1).min(20),
-            1 => p.mental.vision = (p.mental.vision + 1).min(20),
-            2 => p.mental.decisions = (p.mental.decisions + 1).min(20),
-            3 => p.technical.first_touch = (p.technical.first_touch + 1).min(20),
-            4 => p.physical.stamina = (p.physical.stamina + 1).min(20),
-            _ => p.technical.tackling = (p.technical.tackling + 1).min(20),
+            0 => inc(&mut p.technical.passing, "Passing"),
+            1 => inc(&mut p.mental.vision, "Vision"),
+            2 => inc(&mut p.mental.decisions, "Decisions"),
+            3 => inc(&mut p.technical.first_touch, "First Touch"),
+            4 => inc(&mut p.physical.stamina, "Stamina"),
+            _ => inc(&mut p.technical.tackling, "Tackling"),
         },
         Position::AM | Position::LW | Position::RW | Position::LM | Position::RM => match roll {
-            0 => p.technical.dribbling = (p.technical.dribbling + 1).min(20),
-            1 => p.technical.passing = (p.technical.passing + 1).min(20),
-            2 => p.mental.vision = (p.mental.vision + 1).min(20),
-            3 => p.technical.technique = (p.technical.technique + 1).min(20),
-            4 => p.mental.off_the_ball = (p.mental.off_the_ball + 1).min(20),
-            _ => p.physical.acceleration = (p.physical.acceleration + 1).min(20),
+            0 => inc(&mut p.technical.dribbling, "Dribbling"),
+            1 => inc(&mut p.technical.passing, "Passing"),
+            2 => inc(&mut p.mental.vision, "Vision"),
+            3 => inc(&mut p.technical.technique, "Technique"),
+            4 => inc(&mut p.mental.off_the_ball, "Off The Ball"),
+            _ => inc(&mut p.physical.acceleration, "Acceleration"),
         },
         Position::ST => match roll {
-            0 => p.technical.finishing = (p.technical.finishing + 1).min(20),
-            1 => p.mental.off_the_ball = (p.mental.off_the_ball + 1).min(20),
-            2 => p.mental.composure = (p.mental.composure + 1).min(20),
-            3 => p.technical.first_touch = (p.technical.first_touch + 1).min(20),
-            4 => p.mental.anticipation = (p.mental.anticipation + 1).min(20),
-            _ => p.physical.acceleration = (p.physical.acceleration + 1).min(20),
+            0 => inc(&mut p.technical.finishing, "Finishing"),
+            1 => inc(&mut p.mental.off_the_ball, "Off The Ball"),
+            2 => inc(&mut p.mental.composure, "Composure"),
+            3 => inc(&mut p.technical.first_touch, "First Touch"),
+            4 => inc(&mut p.mental.anticipation, "Anticipation"),
+            _ => inc(&mut p.physical.acceleration, "Acceleration"),
         },
     }
 }

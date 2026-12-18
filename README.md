@@ -1,68 +1,100 @@
-# Open Football Manager (v0.1.0)
+<p align="center">
+  <img src="assets/logo.png" alt="Open Football Manager Logo" width="128" height="128" />
+</p>
 
-An ambitious, open-source, evidence-based football management simulation built with a **deterministic Rust spatial match engine**, a **Godot 4 2D desktop client**, **SQLite persistence**, **JSON modding data packs**, and a **Python scientific calibration suite**.
+<h1 align="center">Open Football Manager</h1>
 
-> **Philosophy**: Realism over superficial feature count. Every match outcome emerges from 22 independently simulated players and 3D ball physics; every statistic (including xG, xA, progressive passes, and PPDA) is computed strictly from simulated match events; and every run is deterministic and reproducible from its seed.
+<p align="center">
+  <strong>v1.0.0</strong> — An open-source, deterministic, evidence-based football management simulation built with a <strong>9-crate Rust spatial match engine</strong>, an <strong>Electron + React 19 + High-DPI 2.5D Canvas desktop client</strong>, <strong>SQLite persistence</strong>, <strong>JSON modding data packs</strong>, and a <strong>Python scientific calibration suite</strong>.
+</p>
 
 ---
 
-## Key Features (v0.1.0 — Initial Playable Foundation)
+> **Core Philosophy**: Football realism over superficial feature count. Every match outcome emerges from 22 independently simulated players and 3D Magnus ball physics; every statistic (xG, xA, Pass Networks, 12×8 Heatmaps, Field Tilt, PPDA, match ratings) is derived strictly from simulated match events; and every match or multi-season career is 100% deterministic and reproducible from its seed.
 
-- **Continuous Live 2D Spatial Match Engine (`ofm-match`)**:
-  - 22 independent player agents with acceleration, top speed, turning inertia, facing orientation, stamina/fatigue curves, and attribute-driven utility decision-making.
-  - 3D ball physics with grass rolling friction, parabolic lofted trajectories, aerodynamic drag, turf bounce restitution, shot blocks, deflections, goalkeeper diving saves/parries, and woodwork collisions.
-  - Complete football rules: kickoffs, throw-ins, goal kicks, corners, direct & indirect free kicks (with defensive walls), penalty kicks, offside detection at pass release, fouls, yellow/red cards, live substitutions (up to 5), and dynamic stoppage time.
-- **Observable Tactical Engine (`ofm-tactics`)**:
-  - 7 formations (`4-3-3`, `4-2-3-1`, `4-4-2`, `3-5-2`, `4-1-4-1`, `5-3-2`, `3-4-3`) and 18 functional player roles (`SweeperKeeper`, `BallPlayingDefender`, `InvertedFullBack`, `WingBack`, `DeepLyingPlaymaker`, `BoxToBox`, `Mezzala`, `InsideForward`, `TargetForward`, `DeepLyingForward`, etc.).
-  - Team instructions (Mentality, Defensive Line, Pressing Intensity, Playing Width, Passing Directness, Tempo, Counter-Attack, Play Out From Back, Offside Trap) that measurably alter pitch geometry, pressing PPDA, passing distance, and fatigue.
-- **Comprehensive Player & World Model (`ofm-core`, `ofm-world`, `ofm-ai`)**:
-  - 16 fictional clubs and 424 unique players (including 24 free agents) in the data-driven *Valoria Premier League* (`data/default_world/`).
-  - 28 individual Technical, Physical, and Mental attributes (1–20 scale), Personality traits, uncertain hidden potential revealed via noisy scouting estimates, contracts, market valuations, monthly development, and finances.
-  - AI managers with distinct philosophies who pick squads, adapt tactics to opponents/venues, make in-match substitutions/adjustments, and evaluate transfer/loan offers based on squad depth and club finances.
-- **Evidence-Based Football Analytics (`ofm-analytics`)**:
-  - Calibrated logistic Expected Goals (xG), Expected Assists (xA), possession ticks, pass completion, progressive passes, key passes, tackles, interceptions, recoveries, PPDA, average defensive line height, and event-derived 1.0–10.0 match ratings.
-- **Godot 4 Desktop Management Client (`client/`)**:
-  - Live 60 FPS interpolated 2D pitch with zoom modes, stamina arcs, tactical shape lines, 3D ball height shadow, live commentary, live stats, live touchline tactics, and live substitutions.
-  - Full management loop: Start/Load Career, Dashboard, Squad, Player Profiles (with 3-column attributes & contract renewals), Visual Tactics Board, League Table, Fixtures, Transfer Market, Club Info, and SQLite Save/Load.
+---
+
+## Highlights (v1.0.0)
+
+### Live 2.5D Spatial Match Engine (`ofm-match`, `ofm-tactics`)
+- **22 Autonomous Players & 3D Ball Physics**: Continuous 10 Hz physics (`dt = 0.1s`, `150` ticks per match minute — 15 real seconds = 1 game minute at true `1x` speed, with `1x`–`32x` playback speeds), acceleration/deceleration, turning inertia, stamina/fatigue curves, 3D Magnus curve/spin, wind drift, pitch surface wetness, and collision ordering that evaluates goalkeeper dives and blocks before goal-line checks.
+- **Tactical Intelligence**: 7 formations (`4-3-3`, `4-2-3-1`, `4-4-2`, `3-5-2`, `4-1-4-1`, `5-3-2`, `3-4-3`), asymmetric In-Possession vs Out-of-Possession shapes, 18 behavioral roles (`SweeperKeeper`, `InvertedFullBack`, `BallPlayingDefender`, `DeepLyingPlaymaker`, `Mezzala`, `InsideForward`, `TargetForward`, etc.), Opposition Instructions, Set-Piece routines, and `offside_trap`.
+- **Broadcast Presentation & Procedural Audio**: Toggleable **2.5D Stadium** vs **2D Top-Down** perspective with stadium surrounds, floodlights, LED hoardings, dugouts, running stride kinematics, Highlight Modes (Full / Extended / Key), instant 0.65× goal replays, touchline team talks, live substitutions, and a zero-asset **Web Audio API** stadium soundscape.
+- **Full Football Rules**: Kickoffs, throw-ins, goal kicks, corners, free kicks with 4-man walls, penalties, offside detection at pass release, fouls, yellow/red cards, dynamic stoppage time, knockout **Extra Time**, and attribute-driven **Penalty Shootouts**.
+
+### Deep Football Management World (`ofm-world`, `ofm-ai`, `ofm-analytics`)
+- **2-Tier Pyramid & Domestic Cup**: 32 fictional clubs and 824 players across the *Valoria Premier League* (Tier 1) and *Valoria Championship* (Tier 2) with active promotion/relegation, transitive mini-league head-to-head tie-breakers, parallelized matchday simulation, and the 32-club single-elimination *Valoria FA Cup*.
+- **Transfers, Scouting & Finances / FFP**: Summer & Winter transfer windows, autonomous AI transfer market & incoming bids for your players, fog-of-war scouting assignments narrowing CA/PA ranges, chronological club financial ledger, FFP compliance checks, and zero-sum 52-week Transfer ↔ Wage budget reallocation.
+- **Training, Medical Center & Dressing Room Dynamics**: Weekly team focus & workload intensity schedules, per-player individual development focuses, live injury risk modeling with Medical Rest toggling, annual Youth Academy intakes, veteran retirement, squad hierarchy, and interactive Team Meetings.
+- **Career Progression, Boardroom, Awards & Media Desk**: Coaching licences (`National C → Continental Pro`), Board Confidence & Boardroom Requests, autonomous AI managerial sackings/appointments & live **Job Centre**, evidence-based Season Awards & Best XI, Assistant Manager Pre-Match Briefing, and data-grounded Press Conferences.
+- **Pro Data Hub**: Interactive SVG **Pass Networks**, **12×8 Possession Heatmaps**, **Field Tilt %**, **Match Shot Maps**, and **League Quadrant Scatter Plots** (*xG vs xGA* and *Possession vs PPDA*).
+
+### Persistence, Cloud Saves, Modding SDK & Desktop Ergonomics (`ofm-persistence`, `ofm-cli`, `app/`)
+- **Local SQLite & Google Drive Cloud Saves**: Choose between saving locally (`saves/<slot>.db` with `PRAGMA wal_checkpoint(TRUNCATE)` and automatic 3-slot `.bak1`–`.bak3` backup rotation) or syncing directly to your **Google Drive** (`OpenFootballManager/` folder via OAuth 2.0 PKCE + Drive API v3, minimal `drive.file` scope). Switch between **Local** and **Google Drive** saves right from the Save dialog and Start Screen.
+- **JSON Modding SDK**: Drop custom worlds into `data/<pack_id>/`, validate all 33 player attributes, squad depths, and hex colors via `ofm-cli validate-pack`, and select packs directly from the Start Screen ([docs/MODDING.md](docs/MODDING.md)).
+- **Keyboard Shortcuts**: `1`–`9` tab navigation, `Ctrl+S` Save Career dialog, `Space` live match Play/Pause, `?` Shortcuts dialog.
+
+---
+
+## Scientific Calibration (Verified)
+
+Validated via `python3 research/validate_simulation.py --matches 100 --strict` (**15/15 PASS**) and a **10,000-match Monte Carlo benchmark** ([docs/CALIBRATION_10K_REPORT.md](docs/CALIBRATION_10K_REPORT.md)):
+
+| Metric | Simulated (v1.0.0) | Target Band | Real Top-5 Ref | Status |
+|--------|-------------------:|------------:|---------------:|:------:|
+| Goals / match | **2.86** | [2.20, 3.25] | 2.75 | PASS |
+| xG / match (Goals/xG) | **2.44 (1.17)** | ~0.85–1.25 | 2.75 (1.00) | PASS |
+| Shots / match | **20.55** | [18.00, 32.00] | 24.50 | PASS |
+| Shots on target % | **31.87%** | [27.0%, 44.0%] | 34.0% | PASS |
+| Pass accuracy % | **73.20%** | [70.0%, 88.0%] | 81.0% | PASS |
+| Draw rate % | **25.00%** | [16.0%, 35.0%] | 25.0% | PASS |
+| Home / Draw / Away | **46% / 25% / 29%** | Home > Away | 45% / 25% / 30% | PASS |
+| Red cards / match | **0.15** | ~0.12–0.22 | 0.16 | PASS |
 
 ---
 
 ## Prerequisites
 
 - **Rust** (`1.78+`, `cargo` & `rustc`) — [rustup.rs](https://rustup.rs/)
-- **Godot 4** (`4.3+` Standard) — [godotengine.org](https://godotengine.org/download)
-- **Python 3.10+** with `numpy` (optional, for running the scientific calibration benchmark & data generator)
+- **Node.js** (`20+` & `npm`) — for the Electron + React 19 desktop client (`app/`)
+- **Python 3.10+** with `numpy` *(optional, for running the scientific calibration & E2E suites)*
 
-SQLite is compiled directly into the Rust binary via `rusqlite`'s `bundled` feature — no system SQLite installation is required.
+SQLite is bundled directly into the Rust binary via `rusqlite` — no system SQLite installation is required.
 
 ---
 
 ## Quick Start
 
-### 1. Build the Rust Simulation Engine & Bridge
+### 1. Build the Rust Engine & Desktop Client
 
 ```bash
 chmod +x scripts/*.sh
 ./scripts/build.sh
+cd app && npm install && npm run build && cd ..
 ```
 
-### 2. Launch the Godot 4 Game Client
+### 2. Launch Open Football Manager
 
 ```bash
 ./scripts/run_game.sh
 ```
 
-*(If Godot 4 is installed outside your `PATH`, pass `GODOT_BIN=/path/to/Godot_v4.x_linux.x86_64 ./scripts/run_game.sh` or open `client/project.godot` directly in the Godot 4 Editor and press **F5**.)*
+The Electron desktop app automatically spawns and supervises the compiled Rust `ofm-bridge` engine on `127.0.0.1:47890` (override with `OFM_BRIDGE_PORT=<port>`).
 
-The Godot client automatically spawns and manages the compiled `ofm-bridge` process on `127.0.0.1:47890`.
+### Optional: Enable Google Drive Cloud Saves
 
-### 3. Run Automated Tests & Scientific Calibration Benchmark
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project, enable the **Google Drive API**, and create an **OAuth Client ID** of type **Desktop App**.
+2. Either set `OFM_GDRIVE_CLIENT_ID=<your-id>.apps.googleusercontent.com` (and optional `OFM_GDRIVE_CLIENT_SECRET`) in your environment, **or** click **OAuth Setup** inside the **Save Career** dialog or **Start Screen → Google Drive** tab.
+3. Click **Connect Google Drive** to sign in via your system browser (OAuth 2.0 PKCE, `drive.file` scope only). Tokens are stored locally in `saves/.gdrive_auth.json` (`0600`, gitignored).
+
+### 3. Run Tests, E2E & Calibration Validation
 
 ```bash
-./scripts/run_validation.sh 100
+cargo test --workspace
+python3 research/test_bridge_e2e.py
+python3 research/validate_simulation.py --matches 100 --strict
+./target/release/ofm-cli soak --seasons 2 --pack data/default_world --seed 2026
 ```
-
-This runs all Rust workspace unit tests, builds release binaries, simulates 100 full 90-minute 2D spatial matches + 40 tactical A/B experiment matches, and checks simulated football metrics against real European top-5 league reference bands.
 
 ---
 
@@ -70,21 +102,23 @@ This runs all Rust workspace unit tests, builds release binaries, simulates 100 
 
 ```text
 OpenFootballManager/
-├── Cargo.toml                 # Rust workspace root (9 modular crates)
-├── data/default_world/        # Moddable JSON world data pack (world, clubs, players)
-├── docs/                      # Architecture, simulation math, data schema & roadmap
+├── Cargo.toml                 # Rust workspace root (9 modular crates, v1.0.0)
+├── assets/logo.png            # Official Open Football Manager emblem (512×512)
+├── data/default_world/        # Moddable 32-club / 824-player JSON world data pack
+├── docs/                      # Architecture, simulation model, schema, modding & 10k report
 ├── engine/
-│   ├── ofm-core/              # Entities, attributes, math, events, ChaCha8 RNG
-│   ├── ofm-tactics/           # Formations, 18 behavioral roles, team instructions
-│   ├── ofm-analytics/         # Calibrated logistic xG, xA, PPDA, match ratings
-│   ├── ofm-match/             # Continuous 2D spatial match engine (22 agents + 3D ball)
-│   ├── ofm-ai/                # AI managers (lineups, tactics, live subs, transfers)
-│   ├── ofm-world/             # Career state, schedule, table, transfers, development
-│   ├── ofm-persistence/       # JSON pack loader & SQLite career save/load
-│   ├── ofm-cli/               # Headless batch simulator & tactical A/B runner
-│   └── ofm-bridge/            # Local TCP JSON-RPC server bridging Rust <-> Godot
-├── client/                    # Godot 4 desktop client (scenes, scripts, 2D pitch renderer)
-├── research/                  # Python world generator & scientific validation suite
+│   ├── ofm-core/              # Entities, 33 attributes, Vec2/Vec3 math, ChaCha8 RNG, events
+│   ├── ofm-tactics/           # 7 formations, dual-phase shapes, 18 roles, instructions
+│   ├── ofm-analytics/         # Calibrated logistic xG, xA, PPDA, pass networks, 12×8 heatmaps
+│   ├── ofm-match/             # Continuous 2D/3D spatial match engine (22 agents + ball)
+│   ├── ofm-ai/                # AI managers (lineups, tactics, live subs/shouts, transfers)
+│   ├── ofm-world/             # Career state, pyramid, FA Cup, FFP, training, dynamics, media
+│   ├── ofm-persistence/       # JSON pack validator & SQLite save/load with rolling backups
+│   ├── ofm-cli/               # Parallel headless benchmark, soak test & pack validator CLI
+│   └── ofm-bridge/            # Local HTTP/TCP JSON-RPC server bridging Rust <-> Electron
+├── app/                       # Electron 35 + React 19 + TypeScript + Tailwind v4 client
+├── client/                    # Legacy Godot 4 client (optional via ./scripts/run_game.sh --godot)
+├── research/                  # Python world generator, E2E bridge tests & calibration suite
 └── scripts/                   # build.sh, run_game.sh, run_validation.sh
 ```
 
@@ -93,9 +127,11 @@ OpenFootballManager/
 ## Documentation
 
 - [Technical Architecture & Bridge Protocol](docs/ARCHITECTURE.md)
-- [Simulation Physics, xG Model & Known v0.1.0 Limitations](docs/SIMULATION_MODEL.md)
-- [JSON Modding Schema & SQLite Save Format](docs/DATA_SCHEMA.md)
-- [Project Roadmap](docs/ROADMAP.md)
+- [Simulation Physics, xG Model & Calibration](docs/SIMULATION_MODEL.md)
+- [10,000-Match Monte Carlo Calibration Report](docs/CALIBRATION_10K_REPORT.md)
+- [Data Schema & SQLite Save Format](docs/DATA_SCHEMA.md)
+- [Modding SDK & Data Pack Guide](docs/MODDING.md)
+- [Version History & Roadmap](docs/ROADMAP.md)
 - [Contributing Guidelines](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
 
@@ -103,4 +139,4 @@ OpenFootballManager/
 
 ## License
 
-Released under the [MIT License](LICENSE). Third-party Rust crates (`serde`, `rand`, `rand_chacha`, `rusqlite`, `chrono`, `thiserror`) are permissively licensed under MIT / Apache-2.0 / Public Domain (SQLite). All fictional clubs, players, and procedural graphics in v0.1.0 are original and free of third-party trademarked assets.
+Released under the [MIT License](LICENSE). Third-party Rust and JavaScript dependencies are permissively licensed under MIT / Apache-2.0 / Public Domain (SQLite). All fictional clubs, players, procedural audio, and graphics are original and free of third-party trademarked assets.

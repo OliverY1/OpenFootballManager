@@ -1,7 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Search, Building2, Users, ArrowRightLeft, Award } from 'lucide-react';
-import { formatMoney, posBadgeClass, rpc } from '../api';
-import type { CompetitionInfo, CupBracketData, FixtureRow, LeagueTableRow } from '../types';
+import { Search } from 'lucide-react';
+import { formatMoney, posBadgeClass, prettyEnum, rpc } from '../api';
+import type {
+  CompetitionInfo,
+  CupBracketData,
+  FfpReport,
+  FinancialTransaction,
+  FixtureRow,
+  IncomingTransferBid,
+  LeagueTableRow,
+  ScoutingAssignment,
+  TransferWindowStatus,
+} from '../types';
 import { ClubCrest } from '../components/ClubCrest';
 
 /* ========================= LEAGUE TABLE ========================= */
@@ -13,128 +23,130 @@ export const LeagueTableView: React.FC<{
   onSelectCompetition: (compId: string) => void;
   clubsMap: Record<string, { short_name: string; primary_color: string; secondary_color: string }>;
 }> = ({ rows, userClubId, competition, competitions, onSelectCompetition, clubsMap }) => (
-  <div className="h-full flex flex-col gap-3">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex items-center gap-3">
-        <h2 className="text-lg font-extrabold text-white">
-          {competition?.name || 'League'} — Standings
+  <div className="h-full flex flex-col gap-2.5">
+    <div className="ofm-panel px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-3.5">
+        <h2 className="font-display text-2xl font-bold uppercase text-white tracking-[0.04em]">
+          {competition?.name || 'League'} Standings
         </h2>
         {competitions.length > 1 && (
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800">
+          <div className="inline-flex border border-[#353b4a] bg-[#11141a] rounded-[4px] overflow-hidden">
             {competitions.map((comp) => (
               <button
                 key={comp.id}
                 type="button"
                 onClick={() => onSelectCompetition(comp.id)}
-                className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-[0.05em] transition-colors cursor-pointer ${
                   competition?.id === comp.id
-                    ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
-                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    ? 'bg-[#252b37] text-white'
+                    : 'text-[#8e97a8] hover:text-white'
                 }`}
               >
-                Tier {comp.tier}: {comp.name.replace('Valoria ', '')}
+                Tier {comp.tier}: {comp.name}
               </button>
             ))}
           </div>
         )}
       </div>
-      <div className="flex items-center gap-4 text-[11px] text-slate-400">
+
+      <div className="flex items-center gap-4 text-xs text-[#b4bcc9]">
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" /> Champion
+          <span className="w-2.5 h-2.5 rounded-[2px] bg-[#e0b248]" /> Champion
         </span>
         {(competition?.promotion_spots ?? 0) > 0 && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" /> Promotion (Top {competition?.promotion_spots})
+            <span className="w-2.5 h-2.5 rounded-[2px] bg-[#24ad73]" /> Promotion (Top {competition?.promotion_spots})
           </span>
         )}
         {(competition?.continental_spots ?? 0) > 0 && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-sky-400" /> Continental (Top {competition?.continental_spots})
+            <span className="w-2.5 h-2.5 rounded-[2px] bg-[#5ba0de]" /> Continental (Top {competition?.continental_spots})
           </span>
         )}
         {(competition?.relegation_spots ?? 0) > 0 && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" /> Relegation (Bottom {competition?.relegation_spots})
+            <span className="w-2.5 h-2.5 rounded-[2px] bg-[#d95355]" /> Relegation (Bottom {competition?.relegation_spots})
           </span>
         )}
       </div>
     </div>
 
-    <div className="flex-1 min-h-0 fm-card overflow-auto">
-      <table className="w-full text-xs tabular-nums border-collapse">
+    <div className="flex-1 min-h-0 ofm-panel overflow-auto">
+      <table className="ofm-table">
         <caption className="sr-only">{competition?.name || 'League'} standings</caption>
-        <thead className="sticky top-0 bg-[#0d1422] border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+        <thead className="sticky top-0 z-10">
           <tr>
-            <th scope="col" className="py-2.5 px-3 text-left">Pos</th>
-            <th scope="col" className="py-2.5 px-3 text-left">Club</th>
-            <th scope="col" className="py-2.5 px-2 text-right">P</th>
-            <th scope="col" className="py-2.5 px-2 text-right">W</th>
-            <th scope="col" className="py-2.5 px-2 text-right">D</th>
-            <th scope="col" className="py-2.5 px-2 text-right">L</th>
-            <th scope="col" className="py-2.5 px-2 text-right">GF</th>
-            <th scope="col" className="py-2.5 px-2 text-right">GA</th>
-            <th scope="col" className="py-2.5 px-2 text-right">GD</th>
-            <th scope="col" className="py-2.5 px-3 text-right">Pts</th>
-            <th scope="col" className="py-2.5 px-3 text-right">Last 5</th>
+            <th scope="col" className="py-2 px-3 text-left">Pos</th>
+            <th scope="col" className="py-2 px-3 text-left">Club</th>
+            <th scope="col" className="py-2 px-2 text-right">P</th>
+            <th scope="col" className="py-2 px-2 text-right">W</th>
+            <th scope="col" className="py-2 px-2 text-right">D</th>
+            <th scope="col" className="py-2 px-2 text-right">L</th>
+            <th scope="col" className="py-2 px-2 text-right">GF</th>
+            <th scope="col" className="py-2 px-2 text-right">GA</th>
+            <th scope="col" className="py-2 px-2 text-right">GD</th>
+            <th scope="col" className="py-2 px-3 text-right">Pts</th>
+            <th scope="col" className="py-2 px-3 text-right">Form</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((r) => {
             const isUser = r.club_id === userClubId;
             const vis = clubsMap[r.club_id];
-            const borderCol =
+            const zoneColor =
               r.zone === 'Champion'
-                ? 'border-l-amber-400'
+                ? '#d4a238'
                 : r.zone === 'Promotion'
-                ? 'border-l-emerald-400'
+                ? '#229963'
                 : r.zone === 'Continental'
-                ? 'border-l-sky-400'
+                ? '#5294cf'
                 : r.zone === 'Relegation'
-                ? 'border-l-rose-500'
-                : 'border-l-transparent';
+                ? '#c94648'
+                : 'transparent';
             return (
               <tr
                 key={r.club_id}
-                className={`border-b border-slate-800/60 border-l-4 ${borderCol} ${
-                  isUser ? 'bg-sky-500/12 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800/40'
-                }`}
+                style={{
+                  boxShadow: `inset 3px 0 0 0 ${zoneColor}`,
+                  backgroundColor: isUser ? '#1d222b' : undefined,
+                }}
               >
-                <td className="py-2.5 px-3 font-bold text-slate-200">{r.position}</td>
-                <td className="py-2.5 px-3">
+                <td className="py-2 px-3 font-mono-num font-bold text-[#d8dce3]">{r.position}</td>
+                <td className="py-2 px-3">
                   <div className="flex items-center gap-2.5">
                     <ClubCrest
                       clubId={r.club_id}
                       shortName={vis?.short_name || r.short_name}
                       primary={vis?.primary_color || '#334155'}
                       secondary={vis?.secondary_color || '#f8fafc'}
-                      size={24}
+                      size={22}
                     />
-                    <span className={isUser ? 'text-sky-300 font-bold' : 'text-slate-100 font-medium'}>
+                    <span className={isUser ? 'text-white font-bold' : 'text-[#d8dce3] font-medium'}>
                       {r.club_name}
                     </span>
                   </div>
                 </td>
-                <td className="py-2.5 px-2 text-right">{r.played}</td>
-                <td className="py-2.5 px-2 text-right text-emerald-300/90">{r.won}</td>
-                <td className="py-2.5 px-2 text-right text-slate-400">{r.drawn}</td>
-                <td className="py-2.5 px-2 text-right text-rose-300/90">{r.lost}</td>
-                <td className="py-2.5 px-2 text-right">{r.goals_for}</td>
-                <td className="py-2.5 px-2 text-right">{r.goals_against}</td>
-                <td className="py-2.5 px-2 text-right font-semibold">
+                <td className="py-2 px-2 text-right font-mono-num text-[#9da4b0]">{r.played}</td>
+                <td className="py-2 px-2 text-right font-mono-num text-[#5ce09e]">{r.won}</td>
+                <td className="py-2 px-2 text-right font-mono-num text-[#7c8494]">{r.drawn}</td>
+                <td className="py-2 px-2 text-right font-mono-num text-[#e38688]">{r.lost}</td>
+                <td className="py-2 px-2 text-right font-mono-num text-[#9da4b0]">{r.goals_for}</td>
+                <td className="py-2 px-2 text-right font-mono-num text-[#9da4b0]">{r.goals_against}</td>
+                <td className="py-2 px-2 text-right font-mono-num font-semibold text-[#d8dce3]">
                   {r.goal_difference >= 0 ? `+${r.goal_difference}` : r.goal_difference}
                 </td>
-                <td className="py-2.5 px-3 text-right text-sm font-extrabold text-white">{r.points}</td>
-                <td className="py-2.5 px-3 text-right">
-                  <div className="inline-flex gap-1">
+                <td className="py-2 px-3 text-right font-mono-num text-sm font-bold text-white">{r.points}</td>
+                <td className="py-2 px-3 text-right">
+                  <div className="inline-flex gap-0.5">
                     {r.recent_form.map((f, idx) => (
                       <span
                         key={idx}
-                        className={`w-4 h-4 rounded text-[9px] font-bold inline-flex items-center justify-center ${
+                        className={`w-4 h-4 text-[9px] font-mono-num font-bold inline-flex items-center justify-center ${
                           f === 'W'
-                            ? 'bg-emerald-500/25 text-emerald-300'
+                            ? 'bg-[#1c3329] text-[#5ce09e]'
                             : f === 'D'
-                            ? 'bg-slate-600/40 text-slate-300'
-                            : 'bg-rose-500/25 text-rose-300'
+                            ? 'bg-[#232730] text-[#9da4b0]'
+                            : 'bg-[#331a1c] text-[#e38688]'
                         }`}
                       >
                         {f}
@@ -156,46 +168,60 @@ export const CupBracketView: React.FC<{
   clubsMap: Record<string, { short_name: string; primary_color: string; secondary_color: string }>;
 }> = ({ clubsMap }) => {
   const [bracket, setBracket] = useState<CupBracketData | null>(null);
+  const [loadError, setLoadError] = useState<string>('');
 
-  useEffect(() => {
+  const loadBracket = () => {
+    setLoadError('');
     rpc<CupBracketData>('get_cup_bracket')
       .then(setBracket)
-      .catch(() => {});
+      .catch((e) => setLoadError(e?.message || 'Unable to load cup bracket'));
+  };
+
+  useEffect(() => {
+    loadBracket();
   }, []);
 
+  if (loadError) {
+    return (
+      <div className="p-4 flex items-center gap-3 text-xs text-[#f09294]">
+        <span>{loadError}</span>
+        <button type="button" onClick={loadBracket} className="ofm-btn py-1 px-2.5">
+          Retry
+        </button>
+      </div>
+    );
+  }
   if (!bracket) {
-    return <div className="text-slate-400 text-sm">Loading domestic knockout cup bracket...</div>;
+    return <div className="text-[#666e7d] text-xs p-4">Loading domestic knockout cup bracket...</div>;
   }
 
   return (
-    <div className="h-full flex flex-col gap-3 min-h-0">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <Award className="w-5 h-5 text-amber-400" />
-          <h2 className="text-lg font-extrabold text-white">
-            {bracket.cup_name} — {bracket.season} Knockout Bracket
+    <div className="h-full flex flex-col gap-2.5 min-h-0">
+      <div className="ofm-panel px-3.5 py-2 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-baseline gap-3">
+          <h2 className="font-display text-xl font-bold uppercase text-white tracking-[0.04em]">
+            {bracket.cup_name} — {bracket.season}
           </h2>
-        </div>
-        {bracket.winner_name ? (
-          <span className="px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-bold">
-            🏆 Champions: {bracket.winner_name}
+          <span className="text-[11px] text-[#7c8494]">
+            Single-Elimination Knockout • Extra Time &amp; Penalties • $4.0M Winner Prize
           </span>
-        ) : (
-          <span className="text-xs text-slate-400">
-            Single-elimination • Extra Time & Penalties decide level ties • $4.0M Winner Prize
+        </div>
+        {bracket.winner_name && (
+          <span className="px-2.5 py-1 bg-[#262013] border border-[#665022] text-[#e8c664] text-[11px] font-bold uppercase tracking-wider">
+            Champions: {bracket.winner_name}
           </span>
         )}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto pb-2">
-        <div className="flex gap-4 min-w-max h-full items-start">
+      <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto pb-1">
+        <div className="flex gap-3 min-w-max h-full items-start">
           {bracket.rounds.map((round) => (
-            <section key={round.round_label} className="w-72 shrink-0 fm-card flex flex-col max-h-full">
-              <div className="fm-card-header">
-                <span className="text-amber-300 font-extrabold">{round.round_label}</span>
-                <span className="tabular-nums text-slate-400">{round.date}</span>
+            <section key={round.round_label} className="w-72 shrink-0 ofm-panel flex flex-col max-h-full">
+              <div className="ofm-panel-head">
+                <span className="text-white">{round.round_label}</span>
+                <span className="font-mono-num text-[#666e7d]">{round.date}</span>
               </div>
-              <div className="p-2.5 space-y-2 overflow-y-auto">
+              <div className="divide-y divide-[#1f232b] overflow-y-auto">
                 {round.ties.map((tie) => {
                   const done = tie.status === 'Completed';
                   const homeWon =
@@ -210,61 +236,59 @@ export const CupBracketView: React.FC<{
                   return (
                     <div
                       key={tie.id}
-                      className={`p-2.5 rounded-xl border text-xs tabular-nums ${
-                        tie.is_user_match
-                          ? 'bg-sky-500/12 border-sky-400/50 shadow-sm'
-                          : 'bg-slate-900/75 border-slate-800/90'
+                      className={`px-3.5 py-2.5 text-[13px] font-mono-num ${
+                        tie.is_user_match ? 'bg-[#202633] border-l-3 border-l-[#e0b248]' : 'bg-[#14171f]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 py-1">
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-2.5 min-w-0 font-sans">
                           <ClubCrest
                             clubId={tie.home_club_id}
                             shortName={hVis?.short_name || tie.home_short}
                             primary={hVis?.primary_color || tie.home_color}
                             secondary={hVis?.secondary_color || '#f8fafc'}
-                            size={18}
+                            size={22}
                           />
                           <span
                             className={`truncate ${
-                              homeWon ? 'text-white font-bold' : done ? 'text-slate-500' : 'text-slate-200 font-medium'
+                              homeWon ? 'text-white font-bold' : done ? 'text-[#848d9e]' : 'text-[#e2e7f0]'
                             }`}
                           >
                             {tie.home_name}
                           </span>
                         </div>
-                        <span className={`font-extrabold ${homeWon ? 'text-emerald-300' : 'text-slate-400'}`}>
+                        <span className={`font-bold ${homeWon ? 'text-[#5ce09e]' : 'text-[#9aa3b2]'}`}>
                           {done ? tie.home_goals : '–'}
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 py-1 border-t border-slate-800/60">
-                        <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center justify-between gap-2 py-1">
+                        <div className="flex items-center gap-2.5 min-w-0 font-sans">
                           <ClubCrest
                             clubId={tie.away_club_id}
                             shortName={aVis?.short_name || tie.away_short}
                             primary={aVis?.primary_color || tie.away_color}
                             secondary={aVis?.secondary_color || '#f8fafc'}
-                            size={18}
+                            size={22}
                           />
                           <span
                             className={`truncate ${
-                              awayWon ? 'text-white font-bold' : done ? 'text-slate-500' : 'text-slate-200 font-medium'
+                              awayWon ? 'text-white font-bold' : done ? 'text-[#848d9e]' : 'text-[#e2e7f0]'
                             }`}
                           >
                             {tie.away_name}
                           </span>
                         </div>
-                        <span className={`font-extrabold ${awayWon ? 'text-emerald-300' : 'text-slate-400'}`}>
+                        <span className={`font-bold ${awayWon ? 'text-[#5ce09e]' : 'text-[#9aa3b2]'}`}>
                           {done ? tie.away_goals : '–'}
                         </span>
                       </div>
 
                       {done && (tie.went_to_extra_time || tie.penalties_home !== null) && (
-                        <div className="mt-1 pt-1 border-t border-slate-800/50 text-[10px] font-bold text-amber-300 text-right">
+                        <div className="mt-1 text-xs font-bold text-[#e0b248] text-right">
                           {tie.penalties_home !== null && tie.penalties_away !== null
                             ? `PENS ${tie.penalties_home} – ${tie.penalties_away}`
-                            : 'After Extra Time (AET)'}
+                            : 'AET'}
                         </div>
                       )}
                     </div>
@@ -284,10 +308,12 @@ export const FixturesView: React.FC = () => {
   const [onlyUser, setOnlyUser] = useState(true);
   const [compFilter, setCompFilter] = useState<string>('ALL');
   const [competitions, setCompetitions] = useState<CompetitionInfo[]>([]);
-  const [cupName, setCupName] = useState<string>('Valoria FA Cup');
+  const [cupName, setCupName] = useState<string>('Domestic Cup');
   const [fixtures, setFixtures] = useState<FixtureRow[]>([]);
+  const [loadError, setLoadError] = useState<string>('');
 
-  useEffect(() => {
+  const loadFixtures = () => {
+    setLoadError('');
     rpc<{ fixtures: FixtureRow[]; competitions?: CompetitionInfo[]; cup_name?: string }>('get_fixtures', {
       only_user: onlyUser,
       competition_id: onlyUser ? undefined : compFilter,
@@ -297,19 +323,25 @@ export const FixturesView: React.FC = () => {
         if (res.competitions) setCompetitions(res.competitions);
         if (res.cup_name) setCupName(res.cup_name);
       })
-      .catch(() => {});
+      .catch((e) => setLoadError(e?.message || 'Failed to load schedule'));
+  };
+
+  useEffect(() => {
+    loadFixtures();
   }, [onlyUser, compFilter]);
 
   return (
-    <div className="h-full flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-extrabold text-white">Season Schedule & Results</h2>
+    <div className="h-full flex flex-col gap-2.5">
+      <div className="ofm-panel px-3.5 py-2 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-display text-xl font-bold uppercase text-white tracking-[0.04em]">
+          Schedule &amp; Results
+        </h2>
         <div className="flex items-center gap-3">
           {!onlyUser && competitions.length > 0 && (
             <select
               value={compFilter}
               onChange={(e) => setCompFilter(e.target.value)}
-              className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200"
+              className="ofm-select"
             >
               <option value="ALL">All Competitions</option>
               {competitions.map((c) => (
@@ -320,69 +352,80 @@ export const FixturesView: React.FC = () => {
               <option value="comp_valoria_cup">{cupName}</option>
             </select>
           )}
-          <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          <label className="inline-flex items-center gap-2 text-xs text-[#d8dce3] cursor-pointer">
             <input
               type="checkbox"
               checked={onlyUser}
               onChange={(e) => setOnlyUser(e.target.checked)}
-              className="w-4 h-4"
+              className="w-3.5 h-3.5"
             />
-            Show only my club
+            My Club Only
           </label>
         </div>
       </div>
-      <div className="flex-1 min-h-0 fm-card overflow-auto">
-        <table className="w-full text-xs tabular-nums border-collapse">
-          <thead className="sticky top-0 bg-[#0d1422] border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+
+      {loadError && (
+        <div className="px-3.5 py-2 bg-[#291517] border border-[#61272b] text-[#f0a5a8] text-xs flex items-center justify-between">
+          <span>{loadError}</span>
+          <button type="button" onClick={loadFixtures} className="ofm-btn py-1 px-2 text-xs">
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="flex-1 min-h-0 ofm-panel overflow-auto">
+        <table className="ofm-table">
+          <thead className="sticky top-0 z-10">
             <tr>
-              <th scope="col" className="py-2.5 px-3 text-left">Competition / Round</th>
-              <th scope="col" className="py-2.5 px-3 text-left">Date</th>
-              <th scope="col" className="py-2.5 px-3 text-right">Home</th>
-              <th scope="col" className="py-2.5 px-3 text-center">Score</th>
-              <th scope="col" className="py-2.5 px-3 text-left">Away</th>
-              <th scope="col" className="py-2.5 px-3 text-right">xG</th>
+              <th scope="col" className="py-2 px-3 text-left">Competition / Round</th>
+              <th scope="col" className="py-2 px-3 text-left">Date</th>
+              <th scope="col" className="py-2 px-3 text-right">Home</th>
+              <th scope="col" className="py-2 px-3 text-center">Score</th>
+              <th scope="col" className="py-2 px-3 text-left">Away</th>
+              <th scope="col" className="py-2 px-3 text-right">xG</th>
             </tr>
           </thead>
           <tbody>
             {fixtures.map((f) => (
               <tr
                 key={f.id}
-                className={`border-b border-slate-800/55 ${
-                  f.is_user_match ? 'bg-sky-500/8' : 'hover:bg-slate-800/35'
-                }`}
+                style={f.is_user_match ? { backgroundColor: '#1a1e26' } : undefined}
               >
-                <td className="py-2.5 px-3 font-semibold">
+                <td className="py-2 px-3 font-semibold">
                   {f.is_knockout ? (
-                    <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-300 text-[10px] font-bold">
+                    <span className="px-1.5 py-0.5 bg-[#262013] border border-[#665022] text-[#e8c664] text-[10px] font-bold uppercase">
                       FA Cup • {f.round_label || 'KO'}
                     </span>
                   ) : (
-                    <span className="text-slate-400">
+                    <span className="text-[#9da4b0] font-mono-num">
                       MD {f.matchday}
-                      {!onlyUser && f.competition_name ? ` • ${f.competition_name.replace('Valoria ', '')}` : ''}
+                      {!onlyUser && f.competition_name ? ` • ${f.competition_name}` : ''}
                     </span>
                   )}
                 </td>
-                <td className="py-2.5 px-3 text-slate-400">{f.date}</td>
-                <td className="py-2.5 px-3 text-right font-semibold text-slate-100">{f.home_name}</td>
-                <td className="py-2.5 px-3 text-center">
+                <td className="py-2 px-3 font-mono-num text-[#7c8494]">{f.date}</td>
+                <td className="py-2 px-3 text-right font-semibold text-[#eceef2]">{f.home_name}</td>
+                <td className="py-2 px-3 text-center font-mono-num">
                   {f.status === 'Completed' ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-extrabold text-white">
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-[#0f1115] border border-[#303542] font-bold text-white">
                       {f.home_goals} – {f.away_goals}
-                      {f.penalties_home !== null && f.penalties_home !== undefined && f.penalties_away !== null && f.penalties_away !== undefined ? (
-                        <span className="text-[10px] text-amber-300 font-bold">
-                          (P {f.penalties_home}-{f.penalties_away})
+                      {f.penalties_home !== null &&
+                      f.penalties_home !== undefined &&
+                      f.penalties_away !== null &&
+                      f.penalties_away !== undefined ? (
+                        <span className="text-[10px] text-[#d4a238]">
+                          P {f.penalties_home}-{f.penalties_away}
                         </span>
                       ) : f.went_to_extra_time ? (
-                        <span className="text-[10px] text-amber-300 font-bold">AET</span>
+                        <span className="text-[10px] text-[#d4a238]">AET</span>
                       ) : null}
                     </span>
                   ) : (
-                    <span className="text-slate-500">vs</span>
+                    <span className="text-[#666e7d]">vs</span>
                   )}
                 </td>
-                <td className="py-2.5 px-3 text-left font-semibold text-slate-100">{f.away_name}</td>
-                <td className="py-2.5 px-3 text-right text-sky-300">
+                <td className="py-2 px-3 text-left font-semibold text-[#eceef2]">{f.away_name}</td>
+                <td className="py-2 px-3 text-right font-mono-num text-[#9da4b0]">
                   {f.home_xg !== null && f.away_xg !== null
                     ? `${f.home_xg.toFixed(2)} – ${f.away_xg.toFixed(2)}`
                     : '—'}
@@ -396,11 +439,12 @@ export const FixturesView: React.FC = () => {
   );
 };
 
-/* ========================= TRANSFER MARKET ========================= */
+/* ========================= TRANSFER MARKET & SCOUTING ========================= */
 export const TransfersView: React.FC<{
   onSelectPlayer: (pid: string) => void;
   onRefreshDashboard: () => void;
 }> = ({ onSelectPlayer, onRefreshDashboard }) => {
+  const [subTab, setSubTab] = useState<'market' | 'bids' | 'scouts'>('market');
   const [query, setQuery] = useState('');
   const [pos, setPos] = useState('ALL');
   const [freeOnly, setFreeOnly] = useState(false);
@@ -412,12 +456,16 @@ export const TransfersView: React.FC<{
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const loadMarket = async () => {
-    const res = await rpc('get_transfer_market', {
-      query,
-      position: pos,
-      free_agents_only: freeOnly,
-    });
-    setMarket(res);
+    try {
+      const res = await rpc('get_transfer_market', {
+        query,
+        position: pos,
+        free_agents_only: freeOnly,
+      });
+      setMarket(res);
+    } catch (e: any) {
+      setMsg({ ok: false, text: e?.message || 'Unable to load transfer market' });
+    }
   };
 
   useEffect(() => {
@@ -434,264 +482,624 @@ export const TransfersView: React.FC<{
 
   const submitOffer = async () => {
     if (!selected) return;
-    const res = await rpc<{ accepted: boolean; message: string }>('make_transfer_offer', {
-      player_id: selected.id,
-      fee: parseInt(fee, 10) || 0,
-      weekly_wage: parseInt(wage, 10) || 15000,
-      contract_years: 3,
-      is_loan: isLoan,
-    });
-    setMsg({ ok: res.accepted, text: res.message });
-    if (res.accepted) {
-      setSelected(null);
-      onRefreshDashboard();
-      loadMarket();
+    const parsedFee = selected.is_free_agent ? 0 : Number.parseInt(fee, 10);
+    const parsedWage = Number.parseInt(wage, 10);
+    if (!Number.isFinite(parsedFee) || parsedFee < 0) {
+      setMsg({ ok: false, text: 'Transfer fee must be 0 or greater.' });
+      return;
+    }
+    if (!Number.isFinite(parsedWage) || parsedWage <= 0) {
+      setMsg({ ok: false, text: 'Weekly salary offer must be positive.' });
+      return;
+    }
+    try {
+      const res = await rpc<{ accepted: boolean; message: string }>('make_transfer_offer', {
+        player_id: selected.id,
+        fee: parsedFee,
+        weekly_wage: parsedWage,
+        contract_years: 3,
+        is_loan: selected.is_free_agent ? false : isLoan,
+      });
+      setMsg({ ok: res.accepted, text: res.message });
+      if (res.accepted) {
+        setSelected(null);
+        onRefreshDashboard();
+        loadMarket();
+      }
+    } catch (e: any) {
+      setMsg({ ok: false, text: e?.message || 'Unable to submit offer' });
     }
   };
 
+  const handleAssignScout = async (playerId: string) => {
+    try {
+      await rpc('assign_scout', { player_id: playerId });
+      setMsg({ ok: true, text: 'Scout assigned — report will progress each matchday.' });
+      await loadMarket();
+    } catch (e: any) {
+      setMsg({ ok: false, text: e?.message || 'Unable to assign scout' });
+    }
+  };
+
+  const handleCancelScout = async (assignmentId: string) => {
+    try {
+      await rpc('cancel_scout_assignment', { assignment_id: assignmentId });
+      await loadMarket();
+    } catch (e: any) {
+      setMsg({ ok: false, text: e?.message || 'Unable to cancel scouting assignment' });
+    }
+  };
+
+  const handleRespondBid = async (bidId: string, accept: boolean) => {
+    try {
+      const res = await rpc<{ message: string }>('respond_incoming_bid', { bid_id: bidId, accept });
+      setMsg({ ok: true, text: res.message });
+      onRefreshDashboard();
+      await loadMarket();
+    } catch (e: any) {
+      setMsg({ ok: false, text: e?.message || 'Unable to process bid' });
+    }
+  };
+
+  const windowStatus: TransferWindowStatus | undefined = market?.transfer_window;
+  const incomingBids: IncomingTransferBid[] = market?.incoming_bids || [];
+  const pendingBids = incomingBids.filter((b) => b.status === 'Pending');
+  const assignments: ScoutingAssignment[] = market?.scouting_assignments || [];
+  const activeScouts = assignments.filter((a) => !a.completed).length;
+
   return (
-    <div className="h-full flex flex-col gap-3 min-h-0">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 text-xs tabular-nums">
-          <span className="px-3 py-1.5 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-300 font-bold">
-            Transfer Budget: {market ? formatMoney(market.transfer_budget) : '—'}
-          </span>
-          <span className="px-3 py-1.5 rounded-lg bg-sky-500/12 border border-sky-500/30 text-sky-300 font-bold">
-            Wage Room:{' '}
-            {market ? formatMoney(market.wage_budget_weekly - market.current_wage_bill) + '/wk' : '—'}
-          </span>
+    <div className="h-full flex flex-col gap-2.5 min-h-0">
+      {/* Top Sub-Navigation & Transfer Window Status */}
+      <div className="ofm-panel px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="inline-flex border border-[#353b4a] bg-[#11141a] rounded-[4px] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setSubTab('market')}
+              className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-[0.05em] cursor-pointer ${
+                subTab === 'market' ? 'bg-[#252b37] text-white' : 'text-[#8e97a8] hover:text-white'
+              }`}
+            >
+              Scouting Database
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('bids')}
+              className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-[0.05em] cursor-pointer ${
+                subTab === 'bids' ? 'bg-[#252b37] text-white' : 'text-[#8e97a8] hover:text-white'
+              }`}
+            >
+              Incoming Bids &amp; Feed ({pendingBids.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('scouts')}
+              className={`px-3.5 py-1.5 text-xs font-bold uppercase tracking-[0.05em] cursor-pointer ${
+                subTab === 'scouts' ? 'bg-[#252b37] text-white' : 'text-[#8e97a8] hover:text-white'
+              }`}
+            >
+              Scout Assignments ({activeScouts}/5)
+            </button>
+          </div>
+
+          {windowStatus && (
+            <span
+              className={`px-2.5 py-1 text-xs font-bold uppercase tracking-[0.06em] border rounded-[3px] ${
+                windowStatus.is_open
+                  ? 'bg-[#162920] border-[#2b6347] text-[#5ce09e]'
+                  : 'bg-[#2c2414] border-[#7a6028] text-[#f0c766]'
+              }`}
+              title={windowStatus.next_window_hint}
+            >
+              {windowStatus.label}
+            </span>
+          )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && loadMarket()}
-              placeholder="Scout player name..."
-              className="pl-8 pr-3 py-1.5 w-48 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
-            />
+        <div className="flex items-center gap-4 text-[13px] font-mono-num">
+          <div>
+            <span className="text-xs uppercase tracking-[0.06em] text-[#848d9e] mr-2 font-sans font-bold">
+              Transfer
+            </span>
+            <span className="font-bold text-[#5ce09e]">
+              {market ? formatMoney(market.transfer_budget) : '—'}
+            </span>
           </div>
-          <select
-            value={pos}
-            onChange={(e) => setPos(e.target.value)}
-            className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
-          >
-            {['ALL', 'GK', 'LB', 'CB', 'RB', 'DM', 'CM', 'AM', 'LW', 'RW', 'ST'].map((p) => (
-              <option key={p} value={p}>{p}</option>
-            ))}
-          </select>
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer px-2">
-            <input type="checkbox" checked={freeOnly} onChange={(e) => setFreeOnly(e.target.checked)} />
-            Free Agents
-          </label>
-          <button
-            type="button"
-            onClick={loadMarket}
-            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white cursor-pointer"
-          >
-            Search
-          </button>
+          <div className="h-4 w-px bg-[#292e3a]" />
+          <div>
+            <span className="text-xs uppercase tracking-[0.06em] text-[#848d9e] mr-2 font-sans font-bold">
+              Wage Room
+            </span>
+            <span className="font-bold text-white">
+              {market ? `${formatMoney(market.wage_budget_weekly - market.current_wage_bill)}/wk` : '—'}
+            </span>
+          </div>
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 grid grid-cols-12 gap-4">
-        <div className="col-span-8 fm-card overflow-auto">
-          <table className="w-full text-xs tabular-nums border-collapse">
-            <thead className="sticky top-0 bg-[#0d1422] border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+      {msg && (
+        <div
+          className={`px-3.5 py-2 text-xs border ${
+            msg.ok
+              ? 'bg-[#14241c] border-[#26573f] text-[#8be3b5]'
+              : 'bg-[#291517] border-[#61272b] text-[#f0a5a8]'
+          }`}
+        >
+          {msg.text}
+        </div>
+      )}
+
+      {subTab === 'market' && (
+        <>
+          <div className="ofm-panel px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#666e7d] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && loadMarket()}
+                  placeholder="Search player database..."
+                  className="ofm-input pl-8 w-52"
+                />
+              </div>
+              <select value={pos} onChange={(e) => setPos(e.target.value)} className="ofm-select">
+                {['ALL', 'GK', 'LB', 'CB', 'RB', 'LWB', 'RWB', 'DM', 'CM', 'LM', 'RM', 'AM', 'LW', 'RW', 'ST'].map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#d8dce3] cursor-pointer px-1.5">
+                <input type="checkbox" checked={freeOnly} onChange={(e) => setFreeOnly(e.target.checked)} />
+                Free Agents Only
+              </label>
+              <button type="button" onClick={loadMarket} className="ofm-btn">
+                Search
+              </button>
+            </div>
+            <span className="text-[11px] font-mono-num text-[#666e7d]">
+              {market?.players?.length || 0} PLAYERS SHOWN
+            </span>
+          </div>
+
+          <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
+            <div className="col-span-8 ofm-panel overflow-auto">
+              <table className="ofm-table">
+                <thead className="sticky top-0 z-10">
+                  <tr>
+                    <th scope="col" className="py-2 px-3 text-left">Player</th>
+                    <th scope="col" className="py-2 px-2 text-left">Pos</th>
+                    <th scope="col" className="py-2 px-2 text-right">Age</th>
+                    <th scope="col" className="py-2 px-2 text-left">Club</th>
+                    <th scope="col" className="py-2 px-2 text-center">Rec</th>
+                    <th scope="col" className="py-2 px-2 text-right">Know</th>
+                    <th scope="col" className="py-2 px-2 text-right">CA Est.</th>
+                    <th scope="col" className="py-2 px-2 text-right">PA Est.</th>
+                    <th scope="col" className="py-2 px-3 text-right">Value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(market?.players || []).map((p: any) => (
+                    <tr
+                      key={p.id}
+                      onClick={() => chooseTarget(p)}
+                      className="cursor-pointer"
+                      style={selected?.id === p.id ? { backgroundColor: '#1f242e' } : undefined}
+                    >
+                      <td className="py-2 px-3 font-semibold text-white">{p.name}</td>
+                      <td className="py-2 px-2">
+                        <span className={`px-1.5 py-0.5 border text-[10px] font-bold ${posBadgeClass(p.position)}`}>
+                          {p.position}
+                        </span>
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-num text-[#9da4b0]">{p.age}</td>
+                      <td className="py-2 px-2 text-[#9da4b0] truncate max-w-[130px]">{p.club_name}</td>
+                      <td className="py-2 px-2 text-center font-mono-num font-bold">
+                        <span
+                          className={
+                            p.scout_grade?.startsWith('A')
+                              ? 'text-[#5ce09e]'
+                              : p.scout_grade === 'B'
+                              ? 'text-[#d4a238]'
+                              : 'text-[#7c8494]'
+                          }
+                        >
+                          {p.scout_grade || 'B'}
+                        </span>
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-num text-[#7c8494]">
+                        {p.knowledge_pct ?? 30}%
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-num text-[#eceef2]">
+                        {p.scout_estimate.ability_low}–{p.scout_estimate.ability_high}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-num text-[#7c8494]">
+                        {p.scout_estimate.potential_low}–{p.scout_estimate.potential_high}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono-num font-bold text-[#5ce09e]">
+                        {p.is_free_agent ? 'FREE' : formatMoney(p.market_value)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="col-span-4 ofm-panel flex flex-col overflow-hidden">
+              <div className="ofm-panel-head">
+                <span>Negotiation &amp; Scouting Desk</span>
+              </div>
+              <div className="p-3.5 space-y-3 text-xs flex-1 overflow-y-auto">
+                {selected ? (
+                  <>
+                    <div className="p-3 bg-[#0f1115] border border-[#262a33]">
+                      <div className="flex items-center justify-between">
+                        <div className="font-display text-lg font-bold uppercase text-white">{selected.name}</div>
+                        <span className="font-mono-num text-xs font-bold text-[#5ce09e]">
+                          GRADE {selected.scout_grade} ({selected.knowledge_pct}%)
+                        </span>
+                      </div>
+                      <div className="text-[#9da4b0] mt-0.5">
+                        {selected.position} • Age {selected.age} • {selected.club_name}
+                      </div>
+                      {selected.scout_strengths?.length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-[#1f232b] text-[11px]">
+                          <span className="text-[#5ce09e] font-semibold">Strengths: </span>
+                          <span className="text-[#c5cbd6]">{selected.scout_strengths.join(', ')}</span>
+                        </div>
+                      )}
+                      {selected.scout_weaknesses?.length > 0 && (
+                        <div className="mt-1 text-[11px]">
+                          <span className="text-[#e38688] font-semibold">Weaknesses: </span>
+                          <span className="text-[#9da4b0]">{selected.scout_weaknesses.join(', ')}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {selected.knowledge_pct < 100 && (() => {
+                      const alreadyAssigned = assignments.some(
+                        (a) => a.player_id === selected.id && !a.completed
+                      );
+                      return (
+                        <button
+                          type="button"
+                          disabled={alreadyAssigned}
+                          onClick={() => handleAssignScout(selected.id)}
+                          className="ofm-btn w-full text-[#d4a238]"
+                        >
+                          {alreadyAssigned ? 'Scout Assigned (In Progress)' : 'Assign Scout for Full 100% Report'}
+                        </button>
+                      );
+                    })()}
+
+                    <div>
+                      <label className="block text-[10px] uppercase tracking-[0.08em] text-[#7c8494] mb-1">
+                        {selected.is_free_agent ? 'Transfer Fee (Free Agent)' : 'Transfer / Loan Fee ($)'}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={50000}
+                        disabled={selected.is_free_agent}
+                        value={selected.is_free_agent ? '0' : fee}
+                        onChange={(e) => setFee(e.target.value)}
+                        className="ofm-input w-full font-mono-num disabled:opacity-50"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] uppercase tracking-[0.08em] text-[#7c8494] mb-1">
+                        Weekly Salary Offer ($)
+                      </label>
+                      <input
+                        type="number"
+                        min={1000}
+                        step={500}
+                        value={wage}
+                        onChange={(e) => setWage(e.target.value)}
+                        className="ofm-input w-full font-mono-num"
+                      />
+                    </div>
+                    {!selected.is_free_agent && (
+                      <label className="inline-flex items-center gap-2 text-[#d8dce3] cursor-pointer">
+                        <input type="checkbox" checked={isLoan} onChange={(e) => setIsLoan(e.target.checked)} />
+                        Propose Season Loan Instead
+                      </label>
+                    )}
+                    <button type="button" onClick={submitOffer} className="ofm-btn-primary w-full py-2">
+                      Submit Official Offer
+                    </button>
+                    <button type="button" onClick={() => onSelectPlayer(selected.id)} className="ofm-btn w-full">
+                      Inspect Full Dossier
+                    </button>
+                  </>
+                ) : (
+                  <p className="text-[#7c8494] leading-relaxed">
+                    Select any player to assign scouts (narrowing fog-of-war CA/PA ranges over weekly matchdays) or
+                    negotiate a permanent transfer, loan, or free-agent signing.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {subTab === 'bids' && (
+        <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
+          <section className="col-span-6 ofm-panel flex flex-col min-h-0 overflow-hidden">
+            <div className="ofm-panel-head">
+              <span>Incoming AI Transfer Bids</span>
+              <span className="font-mono-num text-[#666e7d]">{pendingBids.length} PENDING</span>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-[#1f232b]">
+              {incomingBids.length === 0 ? (
+                <div className="p-6 text-xs text-[#666e7d]">
+                  No incoming bids from AI clubs yet. Autonomous AI clubs actively submit offers during open Summer
+                  (August) and Winter (January) windows.
+                </div>
+              ) : (
+                incomingBids.map((b) => (
+                  <div key={b.id} className="p-3.5 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-white">
+                        {b.buyer_club_name} → {b.player_name} ({b.player_position})
+                      </div>
+                      <div className="text-[11px] font-mono-num text-[#9da4b0] mt-0.5">
+                        Offer: <span className="text-[#5ce09e] font-bold">{formatMoney(b.offered_fee)}</span> •{' '}
+                        {b.date}
+                      </div>
+                    </div>
+                    {b.status === 'Pending' ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleRespondBid(b.id, true)}
+                          className="ofm-btn-primary py-1 px-2.5 text-[11px]"
+                        >
+                          Accept
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRespondBid(b.id, false)}
+                          className="ofm-btn py-1 px-2.5 text-[11px] text-[#e38688]"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    ) : (
+                      <span
+                        className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 border ${
+                          b.status === 'Accepted'
+                            ? 'bg-[#14241c] border-[#26573f] text-[#5ce09e]'
+                            : 'bg-[#232730] border-[#373c48] text-[#7c8494]'
+                        }`}
+                      >
+                        {b.status}
+                      </span>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+
+          <section className="col-span-6 ofm-panel flex flex-col min-h-0 overflow-hidden">
+            <div className="ofm-panel-head">
+              <span>World Transfer Activity Feed</span>
+              <span className="font-mono-num text-[#666e7d]">{market?.recent_transfers?.length || 0} DEALS</span>
+            </div>
+            <div className="flex-1 overflow-auto">
+              <table className="ofm-table">
+                <thead>
+                  <tr>
+                    <th scope="col" className="py-2 px-3 text-left">Date</th>
+                    <th scope="col" className="py-2 px-2 text-left">Player</th>
+                    <th scope="col" className="py-2 px-2 text-left">From → To</th>
+                    <th scope="col" className="py-2 px-3 text-right">Fee</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...(market?.recent_transfers || [])].reverse().map((tr: any) => (
+                    <tr key={tr.id}>
+                      <td className="py-1.5 px-3 font-mono-num text-[#7c8494]">{tr.date}</td>
+                      <td className="py-1.5 px-2 font-semibold text-white">{tr.player_name}</td>
+                      <td className="py-1.5 px-2 text-[#9da4b0]">
+                        {tr.from_club_name} → <span className="text-[#eceef2]">{tr.to_club_name}</span>
+                      </td>
+                      <td className="py-1.5 px-3 text-right font-mono-num font-bold text-[#5ce09e]">
+                        {tr.is_loan ? 'LOAN' : tr.fee === 0 ? 'FREE' : formatMoney(tr.fee)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {subTab === 'scouts' && (
+        <div className="flex-1 min-h-0 ofm-panel overflow-auto">
+          <table className="ofm-table">
+            <thead>
               <tr>
-                <th scope="col" className="py-2.5 px-3 text-left">Player</th>
-                <th scope="col" className="py-2.5 px-2 text-left">Pos</th>
-                <th scope="col" className="py-2.5 px-2 text-right">Age</th>
-                <th scope="col" className="py-2.5 px-2 text-left">Club</th>
-                <th scope="col" className="py-2.5 px-2 text-right">Scouted CA</th>
-                <th scope="col" className="py-2.5 px-2 text-right">Scouted PA</th>
-                <th scope="col" className="py-2.5 px-3 text-right">Est. Value</th>
+                <th scope="col" className="py-2 px-3 text-left">Target Player</th>
+                <th scope="col" className="py-2 px-2 text-left">Pos</th>
+                <th scope="col" className="py-2 px-2 text-left">Club</th>
+                <th scope="col" className="py-2 px-2 text-left">Started</th>
+                <th scope="col" className="py-2 px-3 text-left">Knowledge Progress</th>
+                <th scope="col" className="py-2 px-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {(market?.players || []).map((p: any) => (
-                <tr
-                  key={p.id}
-                  onClick={() => chooseTarget(p)}
-                  className={`border-b border-slate-800/55 cursor-pointer ${
-                    selected?.id === p.id ? 'bg-sky-500/15' : 'hover:bg-slate-800/45'
-                  }`}
-                >
-                  <td className="py-2.5 px-3 font-semibold text-white">{p.name}</td>
-                  <td className="py-2.5 px-2">
-                    <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${posBadgeClass(p.position)}`}>
-                      {p.position}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-2 text-right text-slate-300">{p.age}</td>
-                  <td className="py-2.5 px-2 text-slate-300">{p.club_name}</td>
-                  <td className="py-2.5 px-2 text-right text-sky-300">
-                    {p.scout_estimate.ability_low}–{p.scout_estimate.ability_high}
-                  </td>
-                  <td className="py-2.5 px-2 text-right text-slate-400">
-                    {p.scout_estimate.potential_low}–{p.scout_estimate.potential_high}
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-bold text-emerald-400">
-                    {p.is_free_agent ? 'FREE' : formatMoney(p.market_value)}
+              {assignments.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-6 text-center text-[#666e7d]">
+                    No scouting assignments active. Select any player in the Scouting Database and click Assign Scout.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                assignments.map((a) => {
+                  const pct = Math.round(a.progress * 100);
+                  return (
+                    <tr key={a.id}>
+                      <td className="py-2 px-3 font-semibold text-white">{a.player_name}</td>
+                      <td className="py-2 px-2">
+                        <span className={`px-1.5 py-0.5 border text-[10px] font-bold ${posBadgeClass(a.player_position)}`}>
+                          {a.player_position}
+                        </span>
+                      </td>
+                      <td className="py-2 px-2 text-[#9da4b0]">{a.club_name}</td>
+                      <td className="py-2 px-2 font-mono-num text-[#7c8494]">{a.started_date}</td>
+                      <td className="py-2 px-3">
+                        <div className="flex items-center gap-2">
+                          <div className="w-28 h-1.5 bg-[#0c0e11] border border-[#262a33] overflow-hidden">
+                            <div
+                              className={`h-full ${a.completed ? 'bg-[#229963]' : 'bg-[#d4a238]'}`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="font-mono-num text-[11px] text-[#eceef2]">
+                            {pct}% {a.completed ? '(COMPLETE)' : ''}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-2 px-3 text-right space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => onSelectPlayer(a.player_id)}
+                          className="ofm-btn py-1 px-2 text-[11px]"
+                        >
+                          Dossier
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCancelScout(a.id)}
+                          className="ofm-btn py-1 px-2 text-[11px] text-[#e38688]"
+                        >
+                          Remove
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
-
-        <div className="col-span-4 fm-card flex flex-col overflow-hidden">
-          <div className="fm-card-header">
-            <span className="flex items-center gap-2 text-slate-200">
-              <ArrowRightLeft className="w-4 h-4 text-emerald-400" />
-              Transfer Negotiation
-            </span>
-          </div>
-          <div className="p-4 space-y-3 text-xs flex-1 overflow-y-auto">
-            {selected ? (
-              <>
-                <div className="p-3 rounded-lg bg-slate-900 border border-slate-800">
-                  <div className="font-bold text-sm text-white">{selected.name}</div>
-                  <div className="text-slate-400 mt-0.5">
-                    {selected.position} • Age {selected.age} • {selected.club_name}
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-slate-400 mb-1">Transfer / Loan Fee ($)</label>
-                  <input
-                    type="number"
-                    value={fee}
-                    onChange={(e) => setFee(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-400 mb-1">Weekly Salary Offer ($)</label>
-                  <input
-                    type="number"
-                    value={wage}
-                    onChange={(e) => setWage(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white tabular-nums"
-                  />
-                </div>
-                {!selected.is_free_agent && (
-                  <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
-                    <input type="checkbox" checked={isLoan} onChange={(e) => setIsLoan(e.target.checked)} />
-                    Propose Season Loan Instead
-                  </label>
-                )}
-                <button
-                  type="button"
-                  onClick={submitOffer}
-                  className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
-                >
-                  Submit Official Offer
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectPlayer(selected.id)}
-                  className="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer"
-                >
-                  Inspect Full Scout Dossier
-                </button>
-                {msg && (
-                  <div
-                    className={`p-3 rounded-lg border ${
-                      msg.ok
-                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
-                        : 'bg-rose-500/15 border-rose-500/35 text-rose-200'
-                    }`}
-                  >
-                    {msg.text}
-                  </div>
-                )}
-              </>
-            ) : (
-              <p className="text-slate-400">
-                Select any player from the scouting database to negotiate a permanent transfer, loan, or free-agent contract.
-              </p>
-            )}
-          </div>
-        </div>
-      </div>
+      )}
     </div>
   );
 };
 
-/* ========================= CLUB INFO ========================= */
-export const ClubInfoView: React.FC = () => {
+/* ========================= CLUB INFO & FINANCES / FFP ========================= */
+export const ClubInfoView: React.FC<{ onRefreshDashboard?: () => void }> = ({ onRefreshDashboard }) => {
   const [info, setInfo] = useState<any>(null);
+  const [finData, setFinData] = useState<{ ffp: FfpReport; ledger: FinancialTransaction[] } | null>(null);
+  const [budgetMsg, setBudgetMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [loadError, setLoadError] = useState<string>('');
+
+  const loadAll = async () => {
+    setLoadError('');
+    try {
+      const [clubInfo, finances] = await Promise.all([
+        rpc('get_club_info'),
+        rpc<{ ffp: FfpReport; ledger: FinancialTransaction[] }>('get_finances'),
+      ]);
+      setInfo(clubInfo);
+      setFinData(finances);
+    } catch (e: any) {
+      setLoadError(e?.message || 'Unable to load club information');
+    }
+  };
 
   useEffect(() => {
-    rpc('get_club_info').then(setInfo).catch(() => {});
+    loadAll();
   }, []);
 
-  if (!info) return <div className="text-slate-400 text-sm">Loading club details...</div>;
+  const shiftBudget = async (transferDelta: number) => {
+    try {
+      const res = await rpc<{ ffp: FfpReport }>('adjust_budget_allocation', { transfer_delta: transferDelta });
+      setFinData((prev) => (prev ? { ...prev, ffp: res.ffp } : prev));
+      setBudgetMsg({
+        ok: true,
+        text: `Budget reallocated: Transfer ${formatMoney(res.ffp.transfer_budget)} • Wage Cap ${formatMoney(
+          res.ffp.wage_budget_weekly
+        )}/wk`,
+      });
+      await loadAll();
+      onRefreshDashboard?.();
+    } catch (e: any) {
+      setBudgetMsg({ ok: false, text: e?.message || 'Budget reallocation rejected' });
+    }
+  };
+
+  if (loadError) {
+    return (
+      <div className="p-4 flex items-center gap-3 text-xs text-[#f09294]">
+        <span>{loadError}</span>
+        <button type="button" onClick={loadAll} className="ofm-btn py-1 px-2.5">
+          Retry
+        </button>
+      </div>
+    );
+  }
+  if (!info) return <div className="text-[#666e7d] text-xs p-4">Loading club details &amp; FFP ledger...</div>;
   const { club } = info;
   const { finances: fin, staff, recruitment: rec } = club;
+  const ffp = finData?.ffp;
+  const ledger = finData?.ledger || [];
 
   return (
-    <div className="h-full overflow-y-auto pr-1 grid grid-cols-12 gap-4">
-      <section className="col-span-6 fm-card overflow-hidden">
-        <div className="fm-card-header">
-          <span className="flex items-center gap-2 text-slate-200">
-            <Building2 className="w-4 h-4 text-sky-400" />
-            Club Identity & Infrastructure
-          </span>
+    <div className="h-full overflow-y-auto pr-1 grid grid-cols-12 gap-3 content-start">
+      <section className="col-span-6 ofm-panel overflow-hidden">
+        <div className="ofm-panel-head">Club Identity &amp; Facilities</div>
+        <div
+          className="p-4 flex items-center gap-4 border-b border-[#292e3a]"
+          style={{
+            background: `linear-gradient(115deg, ${club.primary_color}2e 0%, #191d25 60%)`,
+          }}
+        >
+          <ClubCrest
+            clubId={club.id}
+            shortName={club.short_name}
+            primary={club.primary_color}
+            secondary={club.secondary_color}
+            size={62}
+          />
+          <div>
+            <h2 className="font-display text-3xl font-bold uppercase text-white leading-none">{club.name}</h2>
+            <p className="text-xs text-[#c5ccd8] mt-1">
+              {club.stadium_name} ({club.stadium_capacity.toLocaleString()} capacity) • {club.country}
+            </p>
+            <p className="text-xs text-[#e0b248] mt-1 font-bold">
+              Board Objective: {info.board_expectation_label}
+            </p>
+          </div>
         </div>
-        <div className="p-5 space-y-4 text-sm">
-          <div className="flex items-center gap-4">
-            <ClubCrest
-              clubId={club.id}
-              shortName={club.short_name}
-              primary={club.primary_color}
-              secondary={club.secondary_color}
-              size={60}
-            />
-            <div>
-              <h2 className="text-xl font-extrabold text-white">{club.name}</h2>
-              <p className="text-xs text-slate-400">
-                {club.stadium_name} ({club.stadium_capacity.toLocaleString()} capacity) • {club.country}
-              </p>
-              <p className="text-xs text-emerald-400 mt-0.5">Board Objective: {info.board_expectation_label}</p>
-            </div>
-          </div>
-
-          <div className="space-y-3 pt-2">
-            {[
-              ['Training Facilities', club.training_facilities, 20],
-              ['Youth Academy', club.youth_facilities, 20],
-              ['Club Reputation', Math.round(club.reputation / 100), 100],
-            ].map(([label, val, max]) => (
-              <div key={String(label)} className="text-xs">
-                <div className="flex justify-between mb-1">
-                  <span className="text-slate-400">{label}</span>
-                  <span className="font-bold text-white tabular-nums">
-                    {val} / {max}
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
-                  <div
-                    className="h-full bg-gradient-to-r from-sky-500 to-emerald-400"
-                    style={{ width: `${(Number(val) / Number(max)) * 100}%` }}
-                  />
-                </div>
+        <div className="p-4 space-y-3.5">
+          {[
+            ['Training Facilities', club.training_facilities, 20],
+            ['Youth Academy', club.youth_facilities, 20],
+            ['Club Reputation', Math.round(club.reputation / 100), 100],
+          ].map(([label, val, max]) => (
+            <div key={String(label)} className="text-[13px]">
+              <div className="flex justify-between mb-1.5">
+                <span className="text-[#b4bcc9] font-medium">{label}</span>
+                <span className="font-mono-num font-bold text-white">
+                  {val} / {max}
+                </span>
               </div>
-            ))}
-          </div>
+              <div className="h-2 bg-[#0e1014] border border-[#292e3a] rounded-[2px] overflow-hidden">
+                <div className="h-full bg-[#24ad73]" style={{ width: `${(Number(val) / Number(max)) * 100}%` }} />
+              </div>
+            </div>
+          ))}
         </div>
       </section>
 
-      <section className="col-span-6 fm-card overflow-hidden">
-        <div className="fm-card-header">
-          <span className="flex items-center gap-2 text-slate-200">
-            <Users className="w-4 h-4 text-emerald-400" />
-            Coaching Staff & Recruitment
-          </span>
-        </div>
-        <div className="p-5 grid grid-cols-2 gap-3 text-xs tabular-nums">
+      <section className="col-span-6 ofm-panel overflow-hidden">
+        <div className="ofm-panel-head">Coaching Staff &amp; Recruitment</div>
+        <div className="grid grid-cols-2 gap-px bg-[#292e3a] font-mono-num text-[13px]">
           {[
             ['Head Coach', staff.head_coach_rating],
             ['Attacking Coach', staff.attacking_coach],
@@ -702,29 +1110,121 @@ export const ClubInfoView: React.FC = () => {
             ['Head of Youth', staff.head_of_youth],
             ['Target Age Range', `${rec.target_age_min}–${rec.target_age_max}`],
           ].map(([k, v]) => (
-            <div key={String(k)} className="p-3 rounded-lg bg-slate-900/75 border border-slate-800 flex justify-between">
-              <span className="text-slate-400">{k}</span>
-              <span className="font-bold text-sky-300">{typeof v === 'number' ? `${v} / 20` : v}</span>
+            <div key={String(k)} className="p-3.5 bg-[#14171f] flex justify-between items-center">
+              <span className="font-sans text-[#b4bcc9]">{k}</span>
+              <span className="font-bold text-white">{typeof v === 'number' ? `${v} / 20` : v}</span>
             </div>
           ))}
         </div>
       </section>
 
-      <section className="col-span-12 fm-card overflow-hidden">
-        <div className="fm-card-header">Financial Ledger Overview</div>
-        <div className="p-5 grid grid-cols-5 gap-4 text-xs tabular-nums">
-          {[
-            ['Club Balance', formatMoney(fin.balance), 'text-white'],
-            ['Transfer Budget', formatMoney(fin.transfer_budget), 'text-emerald-400'],
-            ['Weekly Wages', `${formatMoney(info.weekly_wage_bill)} / ${formatMoney(fin.wage_budget_weekly)}`, 'text-sky-300'],
-            ['Broadcast Revenue', formatMoney(fin.broadcast_revenue), 'text-slate-200'],
-            ['Commercial Revenue', formatMoney(fin.commercial_revenue), 'text-slate-200'],
-          ].map(([k, v, cls]) => (
-            <div key={String(k)} className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800">
-              <div className="text-[10px] uppercase tracking-wider text-slate-500">{k}</div>
-              <div className={`text-base font-extrabold mt-1 ${cls}`}>{v}</div>
+      {/* FFP Compliance & Budget Allocation Desk */}
+      {ffp && (
+        <section className="col-span-12 ofm-panel overflow-hidden">
+          <div className="ofm-panel-head">
+            <span>Financial Fair Play (FFP) &amp; Budget Allocation</span>
+            <span
+              className={`px-2 py-0.5 text-[10px] font-bold border ${
+                ffp.status === 'Compliant'
+                  ? 'bg-[#14241c] border-[#26573f] text-[#5ce09e]'
+                  : ffp.status === 'Watchlist'
+                  ? 'bg-[#262013] border-[#665022] text-[#e8c664]'
+                  : 'bg-[#291517] border-[#61272b] text-[#e38688]'
+              }`}
+            >
+              FFP: {ffp.status.toUpperCase()}
+            </span>
+          </div>
+          <div className="grid grid-cols-5 gap-px bg-[#262a33] font-mono-num border-b border-[#262a33]">
+            {[
+              ['Club Balance', formatMoney(fin.balance), 'text-white'],
+              ['Transfer Budget', formatMoney(fin.transfer_budget), 'text-[#5ce09e]'],
+              ['Weekly Wages', `${formatMoney(info.weekly_wage_bill)} / ${formatMoney(fin.wage_budget_weekly)}`, 'text-[#eceef2]'],
+              ['Season Net P/L', formatMoney(ffp.net_result), ffp.net_result >= 0 ? 'text-[#5ce09e]' : 'text-[#e38688]'],
+              ['Wage / Rev Ratio', `${ffp.wage_to_revenue_pct.toFixed(1)}%`, ffp.wage_to_revenue_pct > 78 ? 'text-[#e8c664]' : 'text-[#eceef2]'],
+            ].map(([k, v, cls]) => (
+              <div key={String(k)} className="p-3 bg-[#111318]">
+                <div className="text-[10px] font-sans font-bold uppercase tracking-[0.08em] text-[#666e7d]">{k}</div>
+                <div className={`text-base font-bold mt-1 ${cls}`}>{v}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="p-3.5 flex flex-wrap items-center justify-between gap-3 bg-[#0f1115]">
+            <p className="text-xs text-[#9da4b0]">{ffp.summary}</p>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#666e7d] mr-1">
+                Reallocate (52w):
+              </span>
+              <button type="button" onClick={() => shiftBudget(-2_600_000)} className="ofm-btn py-1 px-2 text-[11px]">
+                +$50K/w Wages
+              </button>
+              <button type="button" onClick={() => shiftBudget(-1_300_000)} className="ofm-btn py-1 px-2 text-[11px]">
+                +$25K/w Wages
+              </button>
+              <button type="button" onClick={() => shiftBudget(1_300_000)} className="ofm-btn py-1 px-2 text-[11px]">
+                +$1.3M Transfer
+              </button>
+              <button type="button" onClick={() => shiftBudget(2_600_000)} className="ofm-btn py-1 px-2 text-[11px]">
+                +$2.6M Transfer
+              </button>
             </div>
-          ))}
+          </div>
+          {budgetMsg && (
+            <div
+              className={`px-3.5 py-2 text-xs border-t border-[#262a33] ${
+                budgetMsg.ok ? 'text-[#5ce09e]' : 'text-[#e38688]'
+              }`}
+            >
+              {budgetMsg.text}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Real Transaction Ledger */}
+      <section className="col-span-12 ofm-panel overflow-hidden">
+        <div className="ofm-panel-head">
+          <span>Season Financial Ledger</span>
+          <span className="font-mono-num text-[#666e7d]">{ledger.length} ENTRIES</span>
+        </div>
+        <div className="max-h-56 overflow-y-auto">
+          <table className="ofm-table">
+            <thead>
+              <tr>
+                <th scope="col" className="py-1.5 px-3 text-left">Date</th>
+                <th scope="col" className="py-1.5 px-3 text-left">Category</th>
+                <th scope="col" className="py-1.5 px-3 text-left">Description</th>
+                <th scope="col" className="py-1.5 px-3 text-right">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ledger.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="p-4 text-center text-[#666e7d]">
+                    Financial transactions will appear here as matches, wages, broadcast payouts, and transfers occur.
+                  </td>
+                </tr>
+              ) : (
+                ledger.slice(0, 40).map((tx, idx) => (
+                  <tr key={idx}>
+                    <td className="py-1.5 px-3 font-mono-num text-[#7c8494]">{tx.date}</td>
+                    <td className="py-1.5 px-3 text-[11px] uppercase tracking-wider text-[#9da4b0]">
+                      {prettyEnum(tx.category)}
+                    </td>
+                    <td className="py-1.5 px-3 text-[#d8dce3]">{tx.description}</td>
+                    <td
+                      className={`py-1.5 px-3 text-right font-mono-num font-bold ${
+                        tx.amount >= 0 ? 'text-[#5ce09e]' : 'text-[#e38688]'
+                      }`}
+                    >
+                      {tx.amount >= 0 ? `+${formatMoney(tx.amount)}` : formatMoney(tx.amount)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </section>
     </div>

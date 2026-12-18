@@ -295,20 +295,40 @@ pub fn compute_off_ball_target(
     let mut rel_x = if in_possession {
         // In possession: stretch vertically with ball progression + role shift + mentality
         let base_m = p.base_x * PITCH_LENGTH;
-        let ball_pull = (ball_norm_x - 0.5) * 34.0;
-        let transition_boost = if transition_timer > 0.0 && instructions.counter_attack && p.base_x >= 0.45 {
-            11.0 * beh.run_in_behind
+        let ball_pull = if p.base_x >= 0.48 {
+            ((ball_norm_x - 0.5) * 34.0).max(-4.5)
+        } else {
+            (ball_norm_x - 0.5) * 34.0
+        };
+        let transition_boost = if instructions.counter_attack && p.base_x >= 0.46 {
+            let surge = if transition_timer > 0.0 { 15.0 } else { 6.5 };
+            surge * (0.55 + beh.run_in_behind * 0.65)
         } else {
             0.0
         };
-        base_m + ball_pull + beh.in_poss_x_shift + mentality_shift + transition_boost
+        let in_poss_ment = if p.base_x >= 0.52 && mentality_shift < 0.0 {
+            mentality_shift * 0.35
+        } else {
+            mentality_shift
+        };
+        base_m + ball_pull + beh.in_poss_x_shift + in_poss_ment + transition_boost
     } else {
         // Out of possession: compact defensive block anchored to DefensiveLine height & OOP asymmetric shape!
-        let def_line_m = instructions.defensive_line.base_height_meters();
+        let def_line_m = instructions.defensive_line.base_height_meters()
+            + if instructions.offside_trap && p.oop_base_x <= 0.30 {
+                2.8
+            } else {
+                0.0
+            };
         let line_shift = (ball_norm_x - 0.5) * 26.0;
-        let target_backline = (def_line_m + line_shift).clamp(11.0, 58.0);
+        let target_backline = (def_line_m + line_shift).clamp(11.0, 60.0);
         // Compress vertical spacing between lines (compactness) using Out-of-Possession anchor!
-        let line_offset = (p.oop_base_x - 0.22) * 58.0;
+        let line_offset = if instructions.offside_trap && p.oop_base_x <= 0.30 {
+            // Offside trap pulls fullbacks and center-backs into a flat, synchronized line
+            (p.oop_base_x - 0.22) * 18.0
+        } else {
+            (p.oop_base_x - 0.22) * 58.0
+        };
         target_backline + line_offset + beh.out_poss_x_shift + mentality_shift * 0.55
     };
 

@@ -28,9 +28,9 @@ pub fn compute_shot_xg(input: XgInput) -> (f32, f32, f32) {
         return (0.76, distance, angle);
     }
 
-    // Calibrated empirically to European top-5 league shot conversion & ofm-match v2/v3 goalkeeper biomechanics
-    // so aggregate Goals / xG tracks ~0.90–1.10 cleanly!
-    let mut logit = -2.38 - 0.095 * distance + 1.25 * angle - 0.65 * input.defensive_pressure.clamp(0.0, 1.5);
+    // Calibrated empirically to European top-5 league shot conversion & ofm-match goalkeeper biomechanics
+    // so aggregate Goals / xG tracks ~0.95–1.10 cleanly!
+    let mut logit = -1.28 - 0.095 * distance + 1.25 * angle - 0.65 * input.defensive_pressure.clamp(0.0, 1.5);
 
     match input.shot_type {
         ShotType::Header => logit -= 0.78,
@@ -101,9 +101,9 @@ mod tests {
             is_set_piece: false,
         });
 
-        assert!(six_yard > 0.24 && six_yard < 0.60, "six_yard={six_yard}");
-        assert!(box_edge > 0.015 && box_edge < 0.08, "box_edge={box_edge}");
-        assert!(long_shot > 0.005 && long_shot < 0.025, "long_shot={long_shot}");
+        assert!(six_yard > 0.45 && six_yard < 0.80, "six_yard={six_yard}");
+        assert!(box_edge > 0.04 && box_edge < 0.16, "box_edge={box_edge}");
+        assert!(long_shot > 0.01 && long_shot < 0.06, "long_shot={long_shot}");
         assert!(six_yard > box_edge && box_edge > long_shot);
     }
 }

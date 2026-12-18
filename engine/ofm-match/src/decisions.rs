@@ -129,10 +129,10 @@ pub fn choose_ball_carrier_action(
     let crossing = Player::norm(carrier.player.technical.crossing);
     let mentality = instructions.mentality.factor();
 
-    // 1. Evaluate SHOOTING utility (realistic mix of box chances & occasional edge-of-box efforts)
+    // 1. Evaluate SHOOTING utility (realistic mix of box chances & selective edge-of-box efforts)
     let mut best_shoot_score = -10.0_f32;
     let mut chosen_shot_type = ShotType::Driven;
-    if dist_to_goal < 27.5 && rel_x > 74.0 {
+    if dist_to_goal < 28.0 && rel_x > 69.0 {
         let one_v_one = is_one_on_one(carrier.pos, team, goal_x, players);
         let shot_type = if dist_to_goal > 18.5 {
             ShotType::LongShot
@@ -156,16 +156,16 @@ pub fn choose_ball_carrier_action(
         } else {
             finishing
         };
-        let min_viable_xg = if dist_to_goal > 18.5 { 0.010 } else { 0.020 };
-        if xg >= min_viable_xg && angle > 0.22 {
-            best_shoot_score = 0.28
-                + xg * 8.2
-                + beh.shoot_tendency * 0.44
-                + skill * 0.38
-                + mentality * 0.24
-                + if one_v_one { 0.72 } else { 0.0 }
-                - if dist_to_goal > 19.5 { 0.65 } else { 0.0 }
-                - pressure * 0.98;
+        let min_viable_xg = if dist_to_goal > 18.5 { 0.042 } else { 0.040 };
+        if xg >= min_viable_xg && angle > 0.18 {
+            best_shoot_score = 2.38
+                + xg * 5.2
+                + beh.shoot_tendency * 0.55
+                + skill * 0.72
+                + mentality * 0.28
+                + if one_v_one { 1.15 } else { 0.0 }
+                - if dist_to_goal > 19.5 { 0.46 } else { 0.0 }
+                - pressure * 0.46;
             chosen_shot_type = shot_type;
         }
     }
@@ -253,25 +253,25 @@ pub fn choose_ball_carrier_action(
         let dist_penalty = ((dist - pref_dist).abs() / 22.0) * 0.72;
         let safety_score = (effective_clearance.min(5.0) / 5.0) * 0.85
             + (target_pc - 0.45) * 1.35
-            - mate_pressure * 0.35;
-        let progression_score = gain_x * (0.65 * prog_weight + mentality * 0.28 + beh.pass_risk * 0.28)
-            + xt_gain * (0.75 + vision * 0.45) * target_pc;
+            - mate_pressure * 0.32;
+        let progression_score = gain_x * (1.30 * prog_weight + mentality * 0.34 + beh.pass_risk * 0.30)
+            + xt_gain * (1.35 + vision * 0.52) * target_pc;
 
-        let mut score = 1.60 + safety_score + progression_score - dist_penalty;
+        let mut score = 1.48 + safety_score + progression_score - dist_penalty;
 
         if matches!(kind, FlightKind::Cross) {
-            score += 0.40 + beh.cross_tendency * 0.55 + crossing * 0.35;
+            score += 0.55 + beh.cross_tendency * 0.60 + crossing * 0.35;
         }
         if matches!(kind, FlightKind::ThroughBall) {
-            score += 0.35 + vision * 0.40 + if is_counter { 0.45 } else { 0.0 };
+            score += 0.52 + vision * 0.45 + if is_counter { 0.50 } else { 0.0 };
         }
         // Extra reward for feeding a free teammate in the final third / box
-        if mate_rel_x > 84.0 && mate_pressure < 0.35 {
-            score += 0.40;
+        if mate_rel_x > 82.0 && mate_pressure < 0.40 {
+            score += 0.52;
         }
-        // Recycling possession sideways/backwards is normal when building up patiently
-        if gain_x < -0.25 && pressure < 0.25 {
-            score -= 0.22;
+        // Discourage excessive unpressured backwards recycling
+        if gain_x < -0.15 && pressure < 0.30 {
+            score -= 0.45;
         }
         // Noise inversely proportional to Decisions attribute (smarter players pick optimal passes)
         let noise = rng.normal_clamped(0.0, 0.30 - decisions * 0.18, -0.5, 0.5);
@@ -598,27 +598,29 @@ pub fn execute_shot(
 
     let combined_skill = skill * 0.45 + composure * 0.25 + technique * 0.18 + balance * 0.12;
 
-    // Lateral target spread in meters at the goal line (calibrated so ~33-36% of shots are on target)
+    // Lateral target spread in meters at the goal line (calibrated so ~34-38% of shots are on target)
     let base_y_std = match shot_type {
-        ShotType::Penalty => 1.95,
-        ShotType::Header => 7.4,
-        ShotType::LongShot => 9.5,
-        ShotType::FreeKick => 7.4,
-        ShotType::Placed => 6.6,
-        ShotType::Driven => 7.3,
+        ShotType::Penalty => 1.75,
+        ShotType::Header => 5.8,
+        ShotType::LongShot => 7.6,
+        ShotType::FreeKick => 6.0,
+        ShotType::Placed => 5.0,
+        ShotType::Driven => 5.6,
     };
-    let dist_scale = (distance / 13.5).clamp(0.80, 2.1);
-    let y_std = base_y_std * (1.42 - combined_skill * 0.60) * (1.0 + pressure * 0.55) * dist_scale;
+    let dist_scale = (distance / 14.0).clamp(0.78, 1.95);
+    let y_std = base_y_std * (1.58 - combined_skill * 1.00) * (1.0 + pressure * 0.48) * dist_scale;
     let target_y = aim_corner_y + rng.normal_clamped(0.0, y_std, -12.0, 12.0);
 
     // Height at goal line (meters): > GOAL_HEIGHT = over the bar!
-    let target_z = match shot_type {
-        ShotType::Penalty => rng.normal_clamped(1.15, 0.80, 0.1, 3.2),
-        ShotType::Placed => rng.normal_clamped(1.18, 0.95, 0.08, 4.1),
-        ShotType::Header => rng.normal_clamped(1.80, 1.20, 0.1, 4.8),
-        ShotType::LongShot | ShotType::FreeKick => rng.normal_clamped(2.05, 1.35, 0.1, 5.2),
-        ShotType::Driven => rng.normal_clamped(1.50, 1.10, 0.1, 4.6),
-    };
+    let height_skill_adj = (combined_skill - 0.60) * 0.42;
+    let target_z = (match shot_type {
+        ShotType::Penalty => rng.normal_clamped(1.10, 0.72, 0.1, 3.0),
+        ShotType::Placed => rng.normal_clamped(1.10, 0.85, 0.08, 3.8),
+        ShotType::Header => rng.normal_clamped(1.65, 1.05, 0.1, 4.4),
+        ShotType::LongShot | ShotType::FreeKick => rng.normal_clamped(1.85, 1.20, 0.1, 4.8),
+        ShotType::Driven => rng.normal_clamped(1.38, 0.96, 0.1, 4.2),
+    } - height_skill_adj)
+        .max(0.08);
 
     let on_target = (GOAL_Y_MIN..=GOAL_Y_MAX).contains(&target_y) && target_z <= GOAL_HEIGHT;
 

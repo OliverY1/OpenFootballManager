@@ -1,40 +1,27 @@
-# Open Football Manager — Master Roadmap (v0.1.0 → v1.0.0)
+# Open Football Manager — Version History & Roadmap (v0.1.0 → v1.0.0)
 
-Our goal is a **commercial Football Manager–grade** open-source desktop football simulation pairing a deterministic, scientifically calibrated **Rust simulation engine** with a **Modern Broadcast Analytics** desktop UI (React + TypeScript + Tailwind + High-DPI Canvas 2D Pitch wrapped in a native desktop shell).
+Open Football Manager pairs a deterministic, scientifically calibrated **9-crate Rust simulation engine** with a **Pitchside Technical Desk** desktop client (**Electron + React 19 + TypeScript + Tailwind CSS v4 + High-DPI 2.5D Canvas Pitch**).
 
 ---
 
-## v0.1.0 — Initial Playable Foundation *(Completed)*
-- Modular 9-crate Rust simulation workspace (`ofm-core`, `ofm-tactics`, `ofm-analytics`, `ofm-match`, `ofm-ai`, `ofm-world`, `ofm-persistence`, `ofm-cli`, `ofm-bridge`)
-- Continuous 2D spatial match engine (22 independent players + 3D ball physics, full rules & set pieces) calibrated against European top-5 league data
-- Evidence-based analytics (xG, xA, progressive passes, key passes, PPDA, match ratings) strictly derived from match events
-- 16-club / 424-player fictional *Valoria Premier League* JSON data pack, SQLite saves, AI managers, transfer/contract foundation, and initial Godot 4 client
+## Completed Releases (v0.1.0 → v1.0.0)
 
-## v0.2.0 — Modern Broadcast UI Overhaul & Match Engine v2
-- **New Desktop UI (Modern Broadcast Analytics)**: React + TypeScript + Tailwind + High-DPI 2D Canvas Pitch in a native desktop app window (`Electron` shell for zero-dependency Linux/Windows/macOS execution), club-adaptive color accents, procedural SVG club crests & kit patterns, Inbox/Manager Hub, sortable Squad views, 8-axis Attribute Radar & position heat dots on Player Profiles, and Drag-and-Drop Visual Tactics Board.
-- **Match Engine v2**: Spearman Pitch Control space ownership, Expected Threat (`xT`) pass & carry valuation, 3D Magnus curve/spin physics, physical aerial/contact duels, and upgraded goalkeeper biomechanics.
+- **v0.1.0 — Initial Playable Foundation**: 9-crate Rust workspace, continuous 2D spatial match engine (22 independent players + 3D ball physics), logistic xG & event-derived analytics, SQLite saves, JSON data packs, and initial Godot 4 client.
+- **v0.2.0 — Modern Desktop UI & Match Engine v2**: Electron + React + TypeScript desktop client with High-DPI 2D Canvas pitch, procedural SVG club crests, 8-axis attribute radar, drag-and-drop tactics board, Spearman Pitch Control, Expected Threat (`xT`), and 3D Magnus spin physics.
+- **v0.3.0 — Deep Tactics & Broadcast Match Director**: Asymmetric In-Possession / Out-of-Possession shapes, Opposition Instructions, Set-Piece routines, Highlight Modes (Full / Extended / Key), instant goal replays, Team Talks & touchline shouts, and live weather/referee physics.
+- **v0.4.0 — Multi-Tier Pyramid & Valoria FA Cup**: 32 clubs / 824 players across Tier 1 & Tier 2 with active promotion/relegation, 32-club single-elimination FA Cup with Extra Time & Penalty Shootouts, parallelized matchday simulation, and multi-season rollover with Youth Academy intakes.
+- **v0.5.0 — Commercial UI Polish, Autonomous Transfers, Scouting & FFP**: Pitchside Technical Desk matte-graphite redesign, Summer/Winter transfer windows, autonomous AI transfer market & incoming bids, fog-of-war scouting assignments, financial ledger, FFP compliance, and 52-week budget reallocation.
+- **v0.6.0 — Training, Sports Science & Dressing Room Dynamics**: Weekly team focus & workload intensity schedules, individual development focuses, Medical & Injury Risk Center with Medical Rest toggling, squad hierarchy & Team Meetings, symmetric Sim-to-FT, and realistic giant-killing variance.
+- **v0.7.0 — Manager Career, Boardroom, Job Centre, Awards & Media Desk**: Coaching licences (`National C → Continental Pro`), Board Confidence & Boardroom Requests, autonomous AI managerial sackings/appointments & live Job Centre, evidence-based Season Awards & Best XI, Assistant Manager Pre-Match Briefing, and grounded Press Conferences.
+- **v0.8.0 — Broadcast 2.5D Stadium Pitch, Procedural Audio & Pro Data Hub**: 2.5D perspective stadium pitch with running stride kinematics, zero-asset Web Audio API stadium soundscape, Pass Networks, 12×8 Pitch Heatmaps, Field Tilt %, and League Quadrant Scatter Plots.
+- **v0.9.0 — 10,000-Match QA Gate, Modding SDK & Ergonomics**: Multi-core `ofm-cli` (~36 matches/sec), 10,000-match Monte Carlo validation & 5-season continuous soak tests, JSON Data Pack Validator + Start Screen pack picker, 3-slot rolling `.bak1`–`.bak3` backups, `15s/min` real-time `1x` match pacing, and global keyboard shortcuts.
+- **v1.0.0 — Gold Release**: Full-stack engine, persistence, bridge, and desktop UI hardening (recalibrated xG `Goals/xG ~1.17`, exact `1x`–`32x` tick pacing, transitive H2H table tie-breakers, rollover & transfer exploit guards, WCAG kit contrast, native `<dialog>` modals, official Open Football Manager logo & desktop icon, and complete v1.0.0 documentation).
 
-## v0.3.0 — Deep Tactics, Set Pieces & Broadcast Match Director
-- Asymmetric In-Possession vs Out-of-Possession shapes, Opposition Instructions & man-marking, Player Traits/Preferred Moves, and Set-Piece Routine Editor.
-- Match Highlight Modes (Key / Extended / Comprehensive / Full Match), lookahead highlight buffering, instant goal replays, Team Talks & touchline shouts, and weather/pitch surface physics.
+---
 
-## v0.4.0 — Multi-Nation Pyramid & Cup Competitions
-- 5+ playable nations with 2–3 tiers each, promotion/relegation playoffs, multi-season rollover, domestic knockout cups (extra time & penalties), continental competitions, squad registration rules, and parallelized background match simulation.
+## Post-1.0 Ideas (Community & Future Extensions)
 
-## v0.5.0 — Fog-of-War Scouting, Transfers, Agents & Club Economy
-- Attribute masking & scouting assignments, player agents, multi-round structured bids (installments, bonuses, sell-on/buy-back clauses, loan-to-buy), Deadline Day drama, detailed monthly P&L ledger, and FFP/PSR financial rules.
-
-## v0.6.0 — Training, Sports Science, Youth Academy & Dynamics
-- Weekly training schedules, individual focus & position retraining, mentoring groups, ACWR workload/injury simulation, annual youth intakes & U21 squads, and dressing room hierarchy & promises.
-
-## v0.7.0 — Autonomous AI Directors, Career Arc & Grounded Narrative
-- 3-year AI club succession planning, manager hiring/sacking across the league, manager career progression (badges, job interviews, season awards, Hall of Fame), and grounded news/press conferences with an optional offline-safe LLM layer.
-
-## v0.8.0 — Broadcast 2.5D Pitch, Dynamic Audio & Pro Data Hub
-- Stadium surrounds, multi-frame animated players, TV broadcast scorebugs, reactive crowd/pitch audio engine, and full Data Hub visualizations (xG timelines, shot maps, pass networks, heatmaps, league scatter plots).
-
-## v0.9.0 — Modding SDK, Desktop Packaging & 10,000-Match QA Gate
-- Pre-game database editor, custom badge/kit/facepack loader, cross-platform desktop installers (Linux/Windows/macOS), 4K HiDPI & shortcut polish, automated 10,000-match Monte Carlo validation, and 10-season economic soak tests.
-
-## v1.0.0 — Gold Release
-- Interactive onboarding & Assistant Manager walkthrough, localization support, hardened release builds, and full v1.0.0 documentation.
+- Multi-nation continental club competitions and international windows.
+- Pre-game graphical JSON data pack editor and custom crest/facepack asset loader.
+- Optional offline-safe local LLM narrative layer grounded strictly in SQLite career facts.
+- Cross-platform packaged desktop installers (AppImage, `.dmg`, `.exe` via Electron Builder).

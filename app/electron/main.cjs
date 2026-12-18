@@ -1,21 +1,37 @@
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const gdrive = require('./gdrive.cjs');
 
-const BRIDGE_PORT = parseInt(process.env.OFM_BRIDGE_PORT || '47890', 10);
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const parsedPort = parseInt(process.env.OFM_BRIDGE_PORT || '47890', 10);
+const BRIDGE_PORT =
+  Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535 ? parsedPort : 47890;
+const REPO_ROOT = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '..', '..');
 
 let bridgeProcess = null;
 let mainWindow = null;
 
+function killBridge() {
+  if (bridgeProcess && !bridgeProcess.killed) {
+    try {
+      bridgeProcess.kill();
+    } catch {
+      // ignore if process already exited
+    }
+  }
+  bridgeProcess = null;
+}
+
 function findBridgeBinary() {
   const ext = process.platform === 'win32' ? '.exe' : '';
-  const candidates = [
-    path.join(REPO_ROOT, 'target', 'release', `ofm-bridge${ext}`),
-    path.join(REPO_ROOT, 'target', 'debug', `ofm-bridge${ext}`),
-  ];
+  const candidates = app.isPackaged
+    ? [path.join(process.resourcesPath, `ofm-bridge${ext}`)]
+    : [
+        path.join(REPO_ROOT, 'target', 'release', `ofm-bridge${ext}`),
+        path.join(REPO_ROOT, 'target', 'debug', `ofm-bridge${ext}`),
+      ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
@@ -25,10 +41,27 @@ function findBridgeBinary() {
 function checkBridgeHealth() {
   return new Promise((resolve) => {
     const req = http.get(`http://127.0.0.1:${BRIDGE_PORT}/health`, (res) => {
-      resolve(res.statusCode === 200);
+      if (res.statusCode !== 200) {
+        res.resume();
+        resolve(false);
+        return;
+      }
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        raw += chunk;
+      });
+      res.on('end', () => {
+        try {
+          const parsed = JSON.parse(raw);
+          resolve(parsed && parsed.status === 'ok');
+        } catch {
+          resolve(false);
+        }
+      });
     });
     req.on('error', () => resolve(false));
-    req.setTimeout(300, () => {
+    req.setTimeout(400, () => {
       req.destroy();
       resolve(false);
     });
@@ -44,6 +77,7 @@ async function ensureBridgeRunning() {
     return false;
   }
 
+  let spawnFailed = false;
   bridgeProcess = spawn(
     bin,
     [
@@ -60,10 +94,22 @@ async function ensureBridgeRunning() {
     }
   );
 
+  bridgeProcess.on('error', (err) => {
+    spawnFailed = true;
+    console.error(`[ofm-bridge spawn error] ${err.message}`);
+  });
+  bridgeProcess.on('exit', (code, signal) => {
+    if (code !== 0 && signal !== 'SIGTERM') {
+      console.error(`[ofm-bridge exited] code=${code} signal=${signal}`);
+    }
+    bridgeProcess = null;
+  });
+
   bridgeProcess.stdout.on('data', (d) => process.stdout.write(`[ofm-bridge] ${d}`));
   bridgeProcess.stderr.on('data', (d) => process.stderr.write(`[ofm-bridge err] ${d}`));
 
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 50; i++) {
+    if (spawnFailed) return false;
     if (await checkBridgeHealth()) return true;
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -71,26 +117,38 @@ async function ensureBridgeRunning() {
 }
 
 async function createWindow() {
-  await ensureBridgeRunning();
+  const ready = await ensureBridgeRunning();
+  if (!ready) {
+    dialog.showErrorBox(
+      'Open Football Manager — Engine Unavailable',
+      `Could not start or reach the local Rust simulation engine (ofm-bridge) on 127.0.0.1:${BRIDGE_PORT}.\n\nRun ./scripts/build.sh or check whether another process is occupying port ${BRIDGE_PORT}.`
+    );
+  }
 
   mainWindow = new BrowserWindow({
     width: 1500,
     height: 920,
     minWidth: 1180,
     minHeight: 740,
-    backgroundColor: '#090d16',
+    backgroundColor: '#0e1014',
     title: 'Open Football Manager',
+    icon: path.join(__dirname, 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      preload: path.join(__dirname, 'preload.cjs'),
     },
   });
 
   if (process.env.OFM_DEV_URL) {
-    await mainWindow.loadURL(process.env.OFM_DEV_URL);
+    const devUrl = new URL(process.env.OFM_DEV_URL);
+    devUrl.searchParams.set('bridgePort', String(BRIDGE_PORT));
+    await mainWindow.loadURL(devUrl.toString());
   } else {
-    await mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    await mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), {
+      query: { bridgePort: String(BRIDGE_PORT) },
+    });
   }
 
   mainWindow.on('closed', () => {
@@ -98,19 +156,48 @@ async function createWindow() {
   });
 }
 
-app.whenReady().then(createWindow);
+const gotSingleLock = app.requestSingleInstanceLock();
+if (!gotSingleLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
 
-app.on('window-all-closed', () => {
-  if (bridgeProcess) {
-    bridgeProcess.kill();
-    bridgeProcess = null;
-  }
-  if (process.platform !== 'darwin') app.quit();
-});
+  app.whenReady().then(() => {
+    const savesDir = path.join(REPO_ROOT, 'saves');
+    ipcMain.handle('ofm-cloud:status', () => gdrive.getStatus(savesDir));
+    ipcMain.handle('ofm-cloud:save-config', (_ev, cfg) => gdrive.saveConfig(savesDir, cfg || {}));
+    ipcMain.handle('ofm-cloud:connect', () => gdrive.connect(savesDir, (url) => shell.openExternal(url)));
+    ipcMain.handle('ofm-cloud:disconnect', () => gdrive.disconnect(savesDir));
+    ipcMain.handle('ofm-cloud:upload-save', (_ev, payload) => gdrive.uploadSave(savesDir, payload || {}));
+    ipcMain.handle('ofm-cloud:list-saves', () => gdrive.listSaves(savesDir));
+    ipcMain.handle('ofm-cloud:download-save', (_ev, payload) => gdrive.downloadSave(savesDir, payload || {}));
+    return createWindow();
+  });
 
-app.on('before-quit', () => {
-  if (bridgeProcess) {
-    bridgeProcess.kill();
-    bridgeProcess = null;
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    killBridge();
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  app.on('before-quit', () => {
+    killBridge();
+  });
+
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+      killBridge();
+      app.quit();
+    });
   }
-});
+}

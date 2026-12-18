@@ -19,10 +19,10 @@ use ofm_core::{
 use ofm_tactics::{CornerRoutine, FreeKickRoutine, TeamTactics};
 use serde::{Deserialize, Serialize};
 
-pub const DT: f32 = 0.1; // 10 Hz fixed timestep (10 ticks per match second)
-pub const TICKS_PER_MINUTE: u32 = 600;
-pub const HALF_DURATION_TICKS: u32 = 45 * TICKS_PER_MINUTE; // 27,000 ticks
-pub const ET_HALF_DURATION_TICKS: u32 = 15 * TICKS_PER_MINUTE; // 9,000 ticks
+pub const DT: f32 = 0.1; // 10 Hz fixed timestep (10 physics ticks per real second)
+pub const TICKS_PER_MINUTE: u32 = 150; // 15 real-life seconds at 1x normal speed = 1 match minute
+pub const HALF_DURATION_TICKS: u32 = 45 * TICKS_PER_MINUTE; // 6,750 ticks (11.25 real min at 1x)
+pub const ET_HALF_DURATION_TICKS: u32 = 15 * TICKS_PER_MINUTE; // 2,250 ticks (3.75 real min at 1x)
 pub const MAX_SUBS_PER_TEAM: u8 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +172,9 @@ pub struct MatchEngine {
     pub last_pass_kicker_by_team: [Option<(String, u32)>; 2], // (player_id, tick) for assist attribution
     pub flight_age_ticks: u32,
     pub home_advantage_bonus: f32,
+    /// Team-level matchday sharpness/grit variance (captures underdog grit, favorite complacency & day-to-day form).
+    pub home_matchday_form: f32,
+    pub away_matchday_form: f32,
     pub conditions: MatchConditions,
     pub referee: RefereeProfile,
     pub home_talk: TeamTalkEffect,
@@ -184,9 +187,16 @@ pub struct MatchEngine {
 }
 
 impl MatchEngine {
-    pub fn new(home: TeamMatchSetup, away: TeamMatchSetup, seed: u64) -> Self {
+    pub fn new(mut home: TeamMatchSetup, mut away: TeamMatchSetup, seed: u64) -> Self {
         let mut rng = DeterministicRng::from_seed(seed);
         let mut players = Vec::with_capacity(22);
+
+        if home.tactics.slots.len() != 11 {
+            home.tactics = TeamTactics::from_formation(&home.tactics.formation_name);
+        }
+        if away.tactics.slots.len() != 11 {
+            away.tactics = TeamTactics::from_formation(&away.tactics.formation_name);
+        }
 
         let (home_starters, home_bench) = resolve_lineup(&home.tactics, &home.squad);
         let (away_starters, away_bench) = resolve_lineup(&away.tactics, &away.squad);
@@ -232,6 +242,78 @@ impl MatchEngine {
         let conditions = MatchConditions::generate(&mut rng);
         let referee = RefereeProfile::generate(&mut rng);
 
+        // Roll deterministic, consistency-driven matchday form & realistic underdog grit / favorite complacency
+        let avg_ca_and_prof = |slice: &[MatchPlayer]| -> (f32, f32) {
+            let n = slice.len().max(1) as f32;
+            let ca = slice.iter().map(|p| p.player.current_ability() as f32).sum::<f32>() / n;
+            let prof = slice
+                .iter()
+                .map(|p| p.player.personality.professionalism as f32)
+                .sum::<f32>()
+                / n;
+            (ca, prof)
+        };
+        let (home_ca, home_prof) = avg_ca_and_prof(&players[0..11]);
+        let (away_ca, away_prof) = avg_ca_and_prof(&players[11..22]);
+        let ca_gap = (home_ca - away_ca).abs();
+        let underdog_side = if ca_gap >= 10.0 {
+            if home_ca < away_ca {
+                Some(TeamSide::Home)
+            } else {
+                Some(TeamSide::Away)
+            }
+        } else {
+            None
+        };
+
+        for p in &mut players {
+            let cons = Player::norm(p.player.personality.consistency);
+            let sigma = 0.095 - cons * 0.055; // high consistency = tight variance; low = swingier
+            let mut form = rng.normal_clamped(0.0, sigma, -0.13, 0.14);
+            // Goalkeepers occasionally produce an inspired "blinder" match (slightly more likely for underdogs under siege)
+            if p.is_gk() {
+                let blinder_chance = if underdog_side == Some(p.team) { 0.14 } else { 0.07 };
+                if rng.chance(blinder_chance) {
+                    form = (form + rng.range_f32(0.09, 0.16)).clamp(-0.08, 0.22);
+                }
+            }
+            p.matchday_form = form;
+        }
+
+        let mut home_matchday_form = rng.normal_clamped(0.0, 0.032, -0.065, 0.065);
+        let mut away_matchday_form = rng.normal_clamped(0.0, 0.032, -0.065, 0.065);
+        let mut pre_match_story: Option<String> = None;
+
+        if let Some(udog) = underdog_side {
+            let fav_prof = if udog == TeamSide::Home { away_prof } else { home_prof };
+            // Underdogs occasionally channel high-intensity "nothing to lose" grit (~24% of big mismatches)
+            if rng.chance(0.24) {
+                let grit = rng.range_f32(0.045, 0.088);
+                match udog {
+                    TeamSide::Home => home_matchday_form = (home_matchday_form + grit).clamp(-0.06, 0.12),
+                    TeamSide::Away => away_matchday_form = (away_matchday_form + grit).clamp(-0.06, 0.12),
+                }
+                let udog_name = if udog == TeamSide::Home {
+                    &home.club_name
+                } else {
+                    &away.club_name
+                };
+                pre_match_story = Some(format!(
+                    "{} look fiercely organized and motivated as big underdogs today.",
+                    udog_name
+                ));
+            }
+            // Heavy favorites occasionally start complacent, inversely proportional to squad professionalism
+            let complacency_prob = (0.17 - ((fav_prof - 1.0) / 19.0) * 0.10).clamp(0.05, 0.18);
+            if rng.chance(complacency_prob) {
+                let dip = rng.range_f32(0.035, 0.065);
+                match udog.opposite() {
+                    TeamSide::Home => home_matchday_form = (home_matchday_form - dip).clamp(-0.10, 0.08),
+                    TeamSide::Away => away_matchday_form = (away_matchday_form - dip).clamp(-0.10, 0.08),
+                }
+            }
+        }
+
         let mut engine = Self {
             home_club_id: home.club_id,
             away_club_id: away.club_id,
@@ -267,7 +349,9 @@ impl MatchEngine {
             away_transition_timer: 0.0,
             last_pass_kicker_by_team: [None, None],
             flight_age_ticks: 0,
-            home_advantage_bonus: 0.072, // Evidence-based home advantage (~44-48% home win rate)
+            home_advantage_bonus: 0.088, // Evidence-based home advantage (~44-48% home win rate)
+            home_matchday_form,
+            away_matchday_form,
             conditions,
             referee,
             home_talk: TeamTalkEffect::default(),
@@ -279,22 +363,44 @@ impl MatchEngine {
         };
 
         engine.arrange_kickoff_positions(TeamSide::Home);
+        let intro = if let Some(story) = pre_match_story {
+            format!(
+                "Kickoff! {} vs {} is underway. {}",
+                engine.home_club_name, engine.away_club_name, story
+            )
+        } else {
+            format!(
+                "Kickoff! {} vs {} is underway.",
+                engine.home_club_name, engine.away_club_name
+            )
+        };
         engine.push_event(
             TeamSide::Home,
             None,
             None,
             Vec2::new(HALF_LENGTH, HALF_WIDTH),
             MatchEventKind::Kickoff,
-            format!(
-                "Kickoff! {} vs {} is underway.",
-                engine.home_club_name, engine.away_club_name
-            ),
+            intro,
         );
         engine
     }
 
     pub fn set_knockout(&mut self, knockout: bool) {
         self.is_knockout = knockout;
+        // "Cup Magic": knockout underdogs showing matchday grit get a subtle extra concentration edge
+        if knockout {
+            if self.home_matchday_form > 0.05 {
+                self.home_matchday_form = (self.home_matchday_form + 0.025).min(0.14);
+            }
+            if self.away_matchday_form > 0.05 {
+                self.away_matchday_form = (self.away_matchday_form + 0.025).min(0.14);
+            }
+        }
+    }
+
+    /// Sets neutral venue mode (e.g. Cup Final), removing home-crowd advantage completely.
+    pub fn set_neutral_venue(&mut self, neutral: bool) {
+        self.home_advantage_bonus = if neutral { 0.0 } else { 0.088 };
     }
 
     #[inline]
@@ -309,7 +415,7 @@ impl MatchEngine {
 
     #[inline]
     pub fn match_second(&self) -> u32 {
-        (self.tick % TICKS_PER_MINUTE) / 10
+        ((self.tick % TICKS_PER_MINUTE) * 60) / TICKS_PER_MINUTE
     }
 
     #[inline]
@@ -324,10 +430,17 @@ impl MatchEngine {
         }
     }
 
+    fn team_form_for(&self, team: TeamSide) -> f32 {
+        match team {
+            TeamSide::Home => self.home_matchday_form,
+            TeamSide::Away => self.away_matchday_form,
+        }
+    }
+
     fn home_bonus_for(&self, team: TeamSide) -> f32 {
         match team {
-            TeamSide::Home => self.home_advantage_bonus + self.home_talk.composure_delta,
-            TeamSide::Away => self.away_talk.composure_delta,
+            TeamSide::Home => self.home_advantage_bonus + self.home_talk.composure_delta + self.home_matchday_form,
+            TeamSide::Away => self.away_talk.composure_delta + self.away_matchday_form,
         }
     }
 
@@ -373,6 +486,9 @@ impl MatchEngine {
         player_out_id: &str,
         player_in_id: &str,
     ) -> Result<(), String> {
+        if self.is_finished() {
+            return Err("Match has already finished.".to_string());
+        }
         let subs_used = match team {
             TeamSide::Home => self.home_subs_used,
             TeamSide::Away => self.away_subs_used,
@@ -412,14 +528,23 @@ impl MatchEngine {
         let role = outgoing.role;
         let base_x = outgoing.base_x;
         let base_y = outgoing.base_y;
+        let oop_base_x = outgoing.oop_base_x;
+        let oop_base_y = outgoing.oop_base_y;
         let slot_index = outgoing.slot_index;
         self.subbed_off_players.push(outgoing);
 
         let in_id = incoming.id.clone();
         let in_name = incoming.name.clone();
+        let cons = (incoming.personality.consistency as f32 / 20.0).clamp(0.1, 1.0);
+        let sub_form = self
+            .rng
+            .normal_clamped(0.0, 0.055 * (1.30 - cons * 0.75), -0.09, 0.09);
         let mut fresh = MatchPlayer::new(out_idx, team, slot_index, incoming, role, base_x, base_y, pos);
+        fresh.oop_base_x = oop_base_x;
+        fresh.oop_base_y = oop_base_y;
+        fresh.matchday_form = sub_form;
         fresh.entered_minute = minute;
-        fresh.stamina = fresh.player.condition.clamp(0.85, 1.0);
+        fresh.stamina = fresh.player.condition.clamp(0.45, 1.0);
         self.players[out_idx] = fresh;
 
         if self.ball.owner == Some(out_idx) {
@@ -441,11 +566,11 @@ impl MatchEngine {
             }
         }
 
-        // Add 30 seconds of stoppage time per substitution
+        // Add 30 match-seconds (75 ticks at 150 ticks/min) of stoppage time per substitution (capped)
         if self.half == 1 {
-            self.stoppage_ticks_half1 += 300;
-        } else {
-            self.stoppage_ticks_half2 += 300;
+            self.stoppage_ticks_half1 = (self.stoppage_ticks_half1 + 75).min(6 * TICKS_PER_MINUTE);
+        } else if self.half == 2 {
+            self.stoppage_ticks_half2 = (self.stoppage_ticks_half2 + 75).min(8 * TICKS_PER_MINUTE);
         }
 
         self.push_event(
@@ -463,12 +588,17 @@ impl MatchEngine {
     }
 
     /// Advance the simulation by `ticks` fixed steps and return the current UI snapshot.
+    /// Stops cleanly upon entering Half-Time (so live UI can prompt for a Half-Time talk) or Full-Time.
     pub fn step_ticks(&mut self, ticks: u32) -> MatchSnapshot {
         for _ in 0..ticks {
             if self.is_finished() {
                 break;
             }
+            let prev_phase = self.phase;
             self.step_one_tick();
+            if self.phase == MatchPhase::HalfTime && prev_phase != MatchPhase::HalfTime {
+                break;
+            }
         }
         self.snapshot()
     }
@@ -657,13 +787,14 @@ impl MatchEngine {
         self.home_talk.step(DT);
         self.away_talk.step(DT);
 
-        // Check Half-Time and Full-Time whistles (allow active shots to finish)
+        // Check Half-Time and Full-Time whistles (allow active shots to finish for up to 4s)
         let active_shot = self
             .ball
             .flight
             .as_ref()
             .map(|f| f.kind == FlightKind::Shot)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && self.flight_age_ticks < 40;
 
         if self.half == 1
             && self.phase != MatchPhase::HalfTime
@@ -683,6 +814,7 @@ impl MatchEngine {
                 self.went_to_extra_time = true;
                 self.half = 3;
                 self.tick = HALF_DURATION_TICKS * 2;
+                self.last_pass_kicker_by_team = [None, None];
                 for p in &mut self.players {
                     if !p.sent_off {
                         p.stamina = (p.stamina + 0.06).min(0.92);
@@ -720,6 +852,7 @@ impl MatchEngine {
         {
             self.half = 4;
             self.tick = HALF_DURATION_TICKS * 2 + ET_HALF_DURATION_TICKS;
+            self.last_pass_kicker_by_team = [None, None];
             for p in &mut self.players {
                 if !p.sent_off {
                     p.stamina = (p.stamina + 0.04).min(0.90);
@@ -762,6 +895,7 @@ impl MatchEngine {
                 // Immediately begin second half kickoff on next tick
                 self.half = 2;
                 self.tick = HALF_DURATION_TICKS;
+                self.last_pass_kicker_by_team = [None, None];
                 self.arrange_kickoff_positions(TeamSide::Away);
                 self.schedule_set_piece(
                     SetPieceKind::Kickoff,
@@ -780,7 +914,7 @@ impl MatchEngine {
             }
         }
 
-        // Sample defensive line telemetry every 2 seconds (20 ticks)
+        // Sample defensive line, player average positions & 12x8 spatial heatmaps every 2 seconds (20 ticks)
         if self.tick.is_multiple_of(20) {
             let h_line = average_defensive_line_rel_x(&self.players, TeamSide::Home, self.second_half());
             let a_line = average_defensive_line_rel_x(&self.players, TeamSide::Away, self.second_half());
@@ -788,6 +922,73 @@ impl MatchEngine {
             self.telemetry.home_def_line_samples += 1;
             self.telemetry.away_def_line_x_sum += a_line as f64;
             self.telemetry.away_def_line_samples += 1;
+
+            if self.telemetry.home_heatmap.len() != 96 {
+                self.telemetry.home_heatmap = vec![0; 96];
+            }
+            if self.telemetry.away_heatmap.len() != 96 {
+                self.telemetry.away_heatmap = vec![0; 96];
+            }
+
+            let second_half = self.second_half();
+            for p in &self.players {
+                if p.sent_off {
+                    continue;
+                }
+                let attacks_right = match (p.team, second_half) {
+                    (TeamSide::Home, false) | (TeamSide::Away, true) => true,
+                    (TeamSide::Home, true) | (TeamSide::Away, false) => false,
+                };
+                let norm_x = if attacks_right { p.pos.x } else { PITCH_LENGTH - p.pos.x };
+                let norm_y = if attacks_right { p.pos.y } else { PITCH_WIDTH - p.pos.y };
+                let entry = self
+                    .telemetry
+                    .player_pos_sums
+                    .entry(p.player.id.clone())
+                    .or_insert((0.0, 0.0, 0));
+                entry.0 += norm_x as f64;
+                entry.1 += norm_y as f64;
+                entry.2 += 1;
+            }
+
+            let poss_team = self
+                .ball
+                .owner
+                .map(|idx| self.players[idx].team)
+                .or(self.ball.last_touch_team);
+            if let Some(team) = poss_team {
+                let attacks_right = match (team, second_half) {
+                    (TeamSide::Home, false) | (TeamSide::Away, true) => true,
+                    (TeamSide::Home, true) | (TeamSide::Away, false) => false,
+                };
+                let bx = if attacks_right {
+                    self.ball.pos.x
+                } else {
+                    PITCH_LENGTH - self.ball.pos.x
+                };
+                let by = if attacks_right {
+                    self.ball.pos.y
+                } else {
+                    PITCH_WIDTH - self.ball.pos.y
+                };
+                let col = ((bx / PITCH_LENGTH) * 12.0).clamp(0.0, 11.0) as usize;
+                let row = ((by / PITCH_WIDTH) * 8.0).clamp(0.0, 7.0) as usize;
+                let cell = row * 12 + col;
+                match team {
+                    TeamSide::Home => {
+                        self.telemetry.home_heatmap[cell] += 1;
+                        if bx >= PITCH_LENGTH * 0.666 {
+                            self.telemetry.home_final_third_ticks += 1;
+                        }
+                    }
+                    TeamSide::Away => {
+                        self.telemetry.away_heatmap[cell] += 1;
+                        if bx >= PITCH_LENGTH * 0.666 {
+                            self.telemetry.away_final_third_ticks += 1;
+                        }
+                    }
+                }
+            }
         }
 
         // Track possession ticks
@@ -824,13 +1025,14 @@ impl MatchEngine {
             self.ball
                 .step_physics_with_env(DT, self.conditions.ground_decel(), self.conditions.wind_vec());
 
+            // Check shot blocks, GK saves, or pass/loose ball reception FIRST so fast close-range
+            // shots crossing the goal line in 1 tick still allow GK dive & defender block checks!
+            self.check_ball_interactions(prev_pos);
+
             // Check goal, post collision, or out of bounds
-            if self.check_ball_boundaries(prev_pos) {
+            if self.ball.owner.is_none() && self.check_ball_boundaries(prev_pos) {
                 return;
             }
-
-            // Check shot blocks, GK saves, or pass/loose ball reception
-            self.check_ball_interactions(prev_pos);
         }
 
         // 2. Move all 22 players continuously
@@ -1163,7 +1365,7 @@ impl MatchEngine {
 
                 if let Some(t_idx) = taker {
                     self.players[t_idx].pos = sp.spot.clamp_to_pitch(0.5);
-                    if let Some(mate) = self
+                    let mate_opt = self
                         .players
                         .iter()
                         .filter(|p| {
@@ -1171,8 +1373,8 @@ impl MatchEngine {
                                 && p.index != t_idx
                                 && !p.sent_off
                                 && !p.is_gk()
-                                && p.pos.distance(sp.spot) > 4.0
-                                && p.pos.distance(sp.spot) < 26.0
+                                && p.pos.distance(sp.spot) > 3.0
+                                && p.pos.distance(sp.spot) < 28.0
                         })
                         .min_by(|a, b| {
                             a.pos
@@ -1180,8 +1382,20 @@ impl MatchEngine {
                                 .partial_cmp(&b.pos.distance(sp.spot))
                                 .unwrap_or(std::cmp::Ordering::Equal)
                         })
-                        .map(|p| p.index)
-                    {
+                        .or_else(|| {
+                            // Fallback: nearest outfield teammate anywhere on pitch so throw-ins never stall
+                            self.players
+                                .iter()
+                                .filter(|p| p.team == sp.team && p.index != t_idx && !p.sent_off && !p.is_gk())
+                                .min_by(|a, b| {
+                                    a.pos
+                                        .distance(sp.spot)
+                                        .partial_cmp(&b.pos.distance(sp.spot))
+                                        .unwrap_or(std::cmp::Ordering::Equal)
+                                })
+                        })
+                        .map(|p| p.index);
+                    if let Some(mate) = mate_opt {
                         let target = self.players[mate].pos;
                         execute_pass(
                             t_idx,
@@ -1311,8 +1525,8 @@ impl MatchEngine {
                             &mut self.rng,
                         );
                         self.events.push(ev);
-                    } else if dist_to_goal <= 44.0 {
-                        // Lofted delivery into the box
+                    } else if fk_routine == FreeKickRoutine::DirectOrCross && dist_to_goal <= 44.0 {
+                        // Lofted delivery into the box (offside law DOES apply on free kicks!)
                         let box_spot = Vec2::new(
                             if goal_x > 50.0 { PITCH_LENGTH - 12.0 } else { 12.0 },
                             HALF_WIDTH + self.rng.range_f32(-6.0, 6.0),
@@ -1334,7 +1548,7 @@ impl MatchEngine {
                                 m_idx,
                                 FlightKind::Cross,
                                 self.players[m_idx].pos,
-                                true,
+                                false,
                                 false,
                                 &mut self.players,
                                 &mut self.ball,
@@ -1344,7 +1558,7 @@ impl MatchEngine {
                             );
                         }
                     } else {
-                        // Short pass restart
+                        // Short pass restart (used both for ShortBuildUp routine & deep free kicks)
                         if let Some(m_idx) = self
                             .players
                             .iter()
@@ -1353,7 +1567,7 @@ impl MatchEngine {
                                     && p.index != taker
                                     && !p.sent_off
                                     && !p.is_gk()
-                                    && p.pos.distance(sp.spot) > 5.0
+                                    && p.pos.distance(sp.spot) > 4.0
                             })
                             .min_by(|a, b| {
                                 a.pos
@@ -1369,7 +1583,7 @@ impl MatchEngine {
                                 m_idx,
                                 FlightKind::GroundPass,
                                 aim,
-                                true,
+                                false,
                                 false,
                                 &mut self.players,
                                 &mut self.ball,
@@ -1512,8 +1726,8 @@ impl MatchEngine {
         let tackling_attr = Player::norm(self.players[def_idx].player.technical.tackling);
         let decisions_attr = Player::norm(self.players[def_idx].player.mental.decisions);
         let owner_rel_x = world_to_rel_x(owner_pos.x, owner_team, sh);
-        let box_urgency = if owner_rel_x > 74.0 { 1.85 } else { 1.0 };
-        let lunge_prob = ((0.10 + tackling_attr * 0.07) * box_urgency).min(0.42);
+        let box_urgency = if owner_rel_x > 74.0 { 1.25 } else { 1.0 };
+        let lunge_prob = ((0.14 + tackling_attr * 0.09) * box_urgency).min(0.42);
         if !self.rng.chance(lunge_prob) {
             return false;
         }
@@ -1526,7 +1740,7 @@ impl MatchEngine {
             }
         }
 
-        self.players[def_idx].tackle_cooldown = 1.6;
+        self.players[def_idx].tackle_cooldown = 0.95;
         self.players[def_idx].state = PlayerActionState::Tackling;
 
         let def_mass = ((self.players[def_idx].player.weight_kg as f32 - 60.0) / 38.0).clamp(0.0, 1.0);
@@ -1553,24 +1767,24 @@ impl MatchEngine {
         let att_id = self.players[owner_idx].player.id.clone();
         let att_name = self.players[owner_idx].player.name.clone();
 
-        let box_def_bonus = if owner_rel_x > 76.0 { 0.16 } else { 0.0 };
-        let win_prob = (0.50 + box_def_bonus + (def_score - att_score) * 0.44).clamp(0.24, 0.82);
+        let box_def_bonus = if owner_rel_x > 76.0 { 0.05 } else { 0.0 };
+        let win_prob = (0.48 + box_def_bonus + (def_score - att_score) * 0.64).clamp(0.20, 0.82);
         let roll = self.rng.next_f32();
 
         // Foul probability scales inversely with tackling/decisions & temperament, modulated fairly by Referee strictness!
         let def_goal_x = defending_goal_x(def_team, sh);
         let in_box = is_in_penalty_area(owner_pos, def_goal_x);
         let temp = Player::norm(self.players[def_idx].player.personality.temperament);
-        let box_caution = if in_box { 0.28 } else { 1.0 };
-        let foul_prob = ((0.085 - tackling_attr * 0.025 - decisions_attr * 0.020 - temp * 0.015)
+        let box_caution = if in_box { 0.22 } else { 1.0 };
+        let foul_prob = ((0.35 - tackling_attr * 0.065 - decisions_attr * 0.050 - temp * 0.032)
             * box_caution
             * self.referee.strictness)
-            .clamp(0.012, 0.13);
+            .clamp(0.060, 0.40);
 
         if roll < win_prob {
             // Clean tackle won! Near own goal line, last-ditch tackles occasionally deflect behind for a corner.
             let dist_to_own_byline = (owner_pos.x - def_goal_x).abs();
-            if dist_to_own_byline < 16.5 && self.rng.chance(0.14) {
+            if dist_to_own_byline < 21.0 && self.rng.chance(0.42) {
                 let byline_x = if def_goal_x < 1.0 { -1.0 } else { 1.0 };
                 let wide_y = if owner_pos.y >= HALF_WIDTH { 0.35 } else { -0.35 };
                 let dir = Vec2::new(byline_x, wide_y).normalized();
@@ -1598,7 +1812,7 @@ impl MatchEngine {
             self.ball.last_touch_team = Some(def_team);
             self.ball.last_touch_player = Some(def_idx);
             self.players[def_idx].control_grace = 0.85;
-            self.players[def_idx].decision_cooldown = 0.75;
+            self.players[def_idx].decision_cooldown = 0.38;
             self.players[owner_idx].tackle_cooldown = 2.0;
 
             // Trigger attacking transition for team winning the ball!
@@ -1633,10 +1847,13 @@ impl MatchEngine {
             );
 
             // Card evaluation scaled fairly by referee card strictness
-            let yellow_chance = ((0.16 + if in_box { 0.12 } else { 0.0 } - temp * 0.04) * self.referee.card_strictness)
-                .clamp(0.06, 0.36);
-            if self.rng.chance(0.004) {
+            let yellow_chance = ((0.17 + if in_box { 0.09 } else { 0.0 } - temp * 0.04) * self.referee.card_strictness)
+                .clamp(0.06, 0.32);
+            if self.rng.chance(0.0025) {
+                let sent_min = self.match_minute();
                 self.players[def_idx].sent_off = true;
+                self.players[def_idx].is_on_pitch = false;
+                self.players[def_idx].exited_minute = Some(sent_min);
                 self.push_event(
                     def_team,
                     Some(def_id),
@@ -1648,7 +1865,10 @@ impl MatchEngine {
             } else if self.rng.chance(yellow_chance) {
                 self.players[def_idx].yellow_cards += 1;
                 if self.players[def_idx].yellow_cards >= 2 {
+                    let sent_min = self.match_minute();
                     self.players[def_idx].sent_off = true;
+                    self.players[def_idx].is_on_pitch = false;
+                    self.players[def_idx].exited_minute = Some(sent_min);
                     self.push_event(
                         def_team,
                         Some(def_id),
@@ -1686,7 +1906,7 @@ impl MatchEngine {
                     MatchEventKind::PenaltyAwarded,
                     format!("PENALTY awarded to {}!", if owner_team == TeamSide::Home { &self.home_club_name } else { &self.away_club_name }),
                 );
-                self.schedule_set_piece(SetPieceKind::Penalty, owner_team, spot, 4.0);
+                self.schedule_set_piece(SetPieceKind::Penalty, owner_team, spot, 1.6);
             } else {
                 self.push_event(
                     owner_team,
@@ -1698,7 +1918,7 @@ impl MatchEngine {
                     },
                     "Free kick awarded.".to_string(),
                 );
-                self.schedule_set_piece(SetPieceKind::FreeKick, owner_team, owner_pos, 3.8);
+                self.schedule_set_piece(SetPieceKind::FreeKick, owner_team, owner_pos, 1.4);
             }
             true
         } else {
@@ -1808,7 +2028,7 @@ impl MatchEngine {
             CarrierAction::Dribble { target } => {
                 self.players[owner_idx].target_pos = target;
                 self.players[owner_idx].state = PlayerActionState::Dribbling;
-                self.players[owner_idx].decision_cooldown = (1.35 * tempo_mult).clamp(0.75, 2.2);
+                self.players[owner_idx].decision_cooldown = (0.43 * tempo_mult).clamp(0.25, 0.72);
             }
             CarrierAction::Clear => {
                 let pid = self.players[owner_idx].player.id.clone();
@@ -1888,27 +2108,45 @@ impl MatchEngine {
                     TeamSide::Home => self.home_score += 1,
                     TeamSide::Away => self.away_score += 1,
                 }
-                let (scorer_id, scorer_name, assist_id, xg, is_pen, is_hdr) =
+                let (scorer_id, scorer_name, assist_id, xg, is_pen, is_hdr, is_own_goal) =
                     if let Some(fl) = &self.ball.flight {
-                        (
-                            Some(fl.kicker_id.clone()),
-                            Some(fl.kicker_name.clone()),
-                            fl.assist_player_id.clone(),
-                            fl.shot_xg,
-                            fl.shot_is_penalty,
-                            fl.shot_is_header,
-                        )
+                        if fl.kicker_team == scoring_team {
+                            (
+                                Some(fl.kicker_id.clone()),
+                                Some(fl.kicker_name.clone()),
+                                fl.assist_player_id.clone(),
+                                fl.shot_xg,
+                                fl.shot_is_penalty,
+                                fl.shot_is_header,
+                                false,
+                            )
+                        } else {
+                            (None, Some(fl.kicker_name.clone()), None, 0.0, false, false, true)
+                        }
                     } else if let Some(idx) = self.ball.last_touch_player {
-                        (
-                            Some(self.players[idx].player.id.clone()),
-                            Some(self.players[idx].player.name.clone()),
-                            None,
-                            0.25,
-                            false,
-                            false,
-                        )
+                        if self.players[idx].team == scoring_team {
+                            (
+                                Some(self.players[idx].player.id.clone()),
+                                Some(self.players[idx].player.name.clone()),
+                                None,
+                                0.25,
+                                false,
+                                false,
+                                false,
+                            )
+                        } else {
+                            (
+                                None,
+                                Some(self.players[idx].player.name.clone()),
+                                None,
+                                0.0,
+                                false,
+                                false,
+                                true,
+                            )
+                        }
                     } else {
-                        (None, None, None, 0.25, false, false)
+                        (None, None, None, 0.25, false, false, false)
                     };
 
                 let club_name = if scoring_team == TeamSide::Home {
@@ -1917,6 +2155,27 @@ impl MatchEngine {
                     self.away_club_name.clone()
                 };
                 let scorer_label = scorer_name.clone().unwrap_or_else(|| "Goal".to_string());
+                let commentary = if is_own_goal {
+                    format!(
+                        "OWN GOAL! Unfortunate deflection off {} puts {} ahead! ({} {} - {} {})",
+                        scorer_label,
+                        club_name,
+                        self.home_club_name,
+                        self.home_score,
+                        self.away_score,
+                        self.away_club_name
+                    )
+                } else {
+                    format!(
+                        "GOAL! {} scores for {}! ({} {} - {} {})",
+                        scorer_label,
+                        club_name,
+                        self.home_club_name,
+                        self.home_score,
+                        self.away_score,
+                        self.away_club_name
+                    )
+                };
                 self.push_event(
                     scoring_team,
                     scorer_id,
@@ -1928,22 +2187,14 @@ impl MatchEngine {
                         is_penalty: is_pen,
                         is_header: is_hdr,
                     },
-                    format!(
-                        "GOAL! {} scores for {}! ({} {} - {} {})",
-                        scorer_label,
-                        club_name,
-                        self.home_club_name,
-                        self.home_score,
-                        self.away_score,
-                        self.away_club_name
-                    ),
+                    commentary,
                 );
 
-                // Add 30 seconds of stoppage time per goal
+                // Add 30 match-seconds (75 ticks at 150 ticks/min) of stoppage time per goal (capped)
                 if self.half == 1 {
-                    self.stoppage_ticks_half1 += 300;
-                } else {
-                    self.stoppage_ticks_half2 += 300;
+                    self.stoppage_ticks_half1 = (self.stoppage_ticks_half1 + 75).min(6 * TICKS_PER_MINUTE);
+                } else if self.half == 2 {
+                    self.stoppage_ticks_half2 = (self.stoppage_ticks_half2 + 75).min(8 * TICKS_PER_MINUTE);
                 }
 
                 self.arrange_kickoff_positions(defending_team);
@@ -1951,7 +2202,7 @@ impl MatchEngine {
                     SetPieceKind::Kickoff,
                     defending_team,
                     Vec2::new(HALF_LENGTH, HALF_WIDTH),
-                    5.0,
+                    2.0,
                 );
                 return true;
             }
@@ -1978,7 +2229,7 @@ impl MatchEngine {
                         }
                     ),
                 );
-                self.schedule_set_piece(SetPieceKind::Corner, scoring_team, Vec2::new(corner_x, corner_y), 4.5);
+                self.schedule_set_piece(SetPieceKind::Corner, scoring_team, Vec2::new(corner_x, corner_y), 1.6);
             } else {
                 let gk_x = if crossed_x < 1.0 { 5.5 } else { PITCH_LENGTH - 5.5 };
                 self.push_event(
@@ -1989,7 +2240,7 @@ impl MatchEngine {
                     MatchEventKind::GoalKick,
                     "Goal kick.".to_string(),
                 );
-                self.schedule_set_piece(SetPieceKind::GoalKick, defending_team, Vec2::new(gk_x, HALF_WIDTH), 3.8);
+                self.schedule_set_piece(SetPieceKind::GoalKick, defending_team, Vec2::new(gk_x, HALF_WIDTH), 1.4);
             }
             return true;
         }
@@ -2014,7 +2265,7 @@ impl MatchEngine {
                 MatchEventKind::ThrowIn,
                 String::new(),
             );
-            self.schedule_set_piece(SetPieceKind::ThrowIn, throw_team, spot, 3.2);
+            self.schedule_set_piece(SetPieceKind::ThrowIn, throw_team, spot, 1.2);
             return true;
         }
 
@@ -2057,8 +2308,8 @@ impl MatchEngine {
         // 1. Active SHOT: check defender blocks & goalkeeper save
         if let Some(fl) = self.ball.flight.clone() {
             if fl.kind == FlightKind::Shot {
-                // Check outfield defender block along ball segment
-                if self.flight_age_ticks >= 1 && ball_z <= 1.85 {
+                // Check outfield defender block along ball segment (never block penalty kicks!)
+                if !fl.shot_is_penalty && self.flight_age_ticks >= 1 && ball_z <= 1.85 {
                     let mut blocker: Option<usize> = None;
                     for p in &self.players {
                         if p.team == fl.kicker_team || !p.is_on_pitch || p.sent_off || p.is_gk() {
@@ -2071,11 +2322,14 @@ impl MatchEngine {
                         }
                     }
                     if let Some(b_idx) = blocker {
-                        let block_skill = 0.42
-                            + Player::norm(self.players[b_idx].player.mental.positioning) * 0.24
-                            + Player::norm(self.players[b_idx].player.mental.anticipation) * 0.18;
+                        let b_team = self.players[b_idx].team;
+                        let block_skill = (0.34
+                            + Player::norm(self.players[b_idx].player.mental.positioning) * 0.22
+                            + Player::norm(self.players[b_idx].player.mental.anticipation) * 0.16
+                            + self.players[b_idx].matchday_form * 0.45
+                            + self.team_form_for(b_team) * 0.55)
+                            .clamp(0.18, 0.78);
                         if self.rng.chance(block_skill) {
-                            let b_team = self.players[b_idx].team;
                             let b_id = self.players[b_idx].player.id.clone();
                             let b_name = self.players[b_idx].player.name.clone();
                             self.ball.last_touch_team = Some(b_team);
@@ -2116,21 +2370,46 @@ impl MatchEngine {
                 let gk = &self.players[gk_idx];
                 if gk.is_on_pitch && !gk.sent_off && gk.dive_cooldown <= 0.0 {
                     let (perp, t) = gk.pos.distance_to_segment(prev_xy, ball_xy);
-                    let dive_reach = 4.30 + Player::norm(gk.player.physical.agility) * 1.45 + Player::norm(gk.player.physical.jumping) * 0.75;
-                    if (0.0..=1.0).contains(&t) && perp <= dive_reach && ball_z <= GOAL_HEIGHT + 0.35 && fl.shot_on_target {
+                    let gk_form = gk.matchday_form + self.team_form_for(gk.team) * 0.35;
+                    let dive_reach = (3.80
+                        + Player::norm(gk.player.physical.agility) * 1.40
+                        + Player::norm(gk.player.physical.jumping) * 0.70
+                        + gk_form.clamp(-0.08, 0.20) * 1.65)
+                        .clamp(3.4, 6.6);
+                    // Evaluate actual live ball trajectory toward goal mouth (handles Magnus spin & wind drift)
+                    let goal_x = defending_goal_x(gk.team, sh);
+                    let dx = ball_xy.x - prev_xy.x;
+                    let moving_toward_goal = if goal_x < 1.0 { dx < -0.1 } else { dx > 0.1 };
+                    let projected_goal_y = if dx.abs() > 0.05 {
+                        let frac = (goal_x - prev_xy.x) / dx;
+                        prev_xy.y + (ball_xy.y - prev_xy.y) * frac.clamp(0.0, 2.5)
+                    } else {
+                        ball_xy.y
+                    };
+                    let threatens_goal = moving_toward_goal
+                        && (GOAL_Y_MIN - 0.85..=GOAL_Y_MAX + 0.85).contains(&projected_goal_y);
+                    if (0.0..=1.0).contains(&t)
+                        && perp <= dive_reach
+                        && ball_z <= GOAL_HEIGHT + 0.35
+                        && (threatens_goal || fl.shot_on_target)
+                    {
                         let reflexes = Player::norm(gk.player.technical.gk_reflexes);
                         let positioning = Player::norm(gk.player.technical.gk_positioning);
                         let handling = Player::norm(gk.player.technical.gk_handling);
                         let shot_spd = self.ball.vel.speed_2d();
 
-                        // Calibrated save probability: realistic ~75-83% of shots on target are saved
-                        let reach_penalty = (perp / dive_reach).powf(1.45) * 0.25;
-                        let speed_penalty = ((shot_spd - 21.0).max(0.0) / 22.0) * 0.08;
-                        let xg_penalty = fl.shot_xg * 0.20;
+                        // Calibrated save probability: realistic ~66-72% of shots on target are saved
+                        // Inspired goalkeeper matchday form can still create iconic giant-killing displays!
+                        let reach_penalty = (perp / dive_reach).powf(1.35) * 0.34;
+                        let speed_penalty = ((shot_spd - 19.5).max(0.0) / 20.0) * 0.12;
+                        let xg_penalty = fl.shot_xg * 0.26;
                         let gk_skill = reflexes * 0.42 + positioning * 0.34 + handling * 0.24;
 
-                        let mut save_prob = (0.91 + gk_skill * 0.09 - reach_penalty - speed_penalty - xg_penalty)
-                            .clamp(0.36, 0.96);
+                        let mut save_prob = (0.30 + gk_skill * 0.48 + gk_form * 0.28
+                            - reach_penalty
+                            - speed_penalty
+                            - xg_penalty)
+                            .clamp(0.14, 0.89);
                         if fl.shot_is_penalty {
                             save_prob = (0.18 + reflexes * 0.12).clamp(0.12, 0.32);
                         }
@@ -2170,7 +2449,7 @@ impl MatchEngine {
                             } else {
                                 self.ball.owner = Some(gk_idx);
                                 self.ball.vel = Vec3::ZERO;
-                                self.players[gk_idx].decision_cooldown = 0.85;
+                                self.players[gk_idx].decision_cooldown = 0.45;
                                 self.players[gk_idx].control_grace = 0.85;
                             }
 
@@ -2450,9 +2729,9 @@ impl MatchEngine {
         } else {
             self.ball.owner = Some(winner_idx);
             self.ball.vel = Vec3::ZERO;
-            self.players[winner_idx].control_grace = 0.70;
+            self.players[winner_idx].control_grace = 0.29;
             let tempo_mult = self.tactics_for(winner_team).instructions.tempo.decision_interval_mult();
-            self.players[winner_idx].decision_cooldown = (1.10 * tempo_mult).clamp(0.65, 1.85);
+            self.players[winner_idx].decision_cooldown = (0.34 * tempo_mult).clamp(0.20, 0.58);
         }
     }
 
@@ -2549,13 +2828,16 @@ fn resolve_lineup(tactics: &TeamTactics, squad: &[Player]) -> (Vec<Player>, Vec<
 
     for slot in &tactics.slots {
         if let Some(pid) = &slot.player_id {
-            if let Some(p) = squad.iter().find(|p| &p.id == pid && !picked_ids.contains(&p.id)) {
+            if let Some(p) = squad
+                .iter()
+                .find(|p| &p.id == pid && !picked_ids.contains(&p.id) && p.is_available())
+            {
                 starters.push(p.clone());
                 picked_ids.push(p.id.clone());
                 continue;
             }
         }
-        // Fallback: pick best remaining player matching slot position
+        // Fallback: pick best remaining fit player matching slot position
         if let Some(p) = squad
             .iter()
             .filter(|p| !picked_ids.contains(&p.id) && p.is_available())
@@ -2563,6 +2845,13 @@ fn resolve_lineup(tactics: &TeamTactics, squad: &[Player]) -> (Vec<Player>, Vec<
                 let sa = a.position_familiarity(slot.position) * 100.0 + a.current_ability() as f32;
                 let sb = b.position_familiarity(slot.position) * 100.0 + b.current_ability() as f32;
                 sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .or_else(|| {
+                // Emergency fallback if catastrophic injury crisis leaves < 11 fit players: pick least-injured
+                squad
+                    .iter()
+                    .filter(|p| !picked_ids.contains(&p.id))
+                    .min_by_key(|p| p.injury_days_remaining)
             })
         {
             starters.push(p.clone());
@@ -2659,6 +2948,8 @@ mod tests {
                 release_clause: None,
                 is_loan: false,
                 loan_from_club_id: None,
+                loan_original_wage: None,
+                loan_original_expiry: None,
             },
             development: DevelopmentProfile {
                 true_potential_ceiling: 150,

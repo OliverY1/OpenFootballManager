@@ -111,6 +111,8 @@ pub fn cup_round_schedule(season_start_date: &str, num_clubs: usize) -> (&'stati
     let start_date = NaiveDate::parse_from_str(season_start_date, "%Y-%m-%d")
         .unwrap_or_else(|_| NaiveDate::from_ymd_opt(2026, 8, 8).unwrap());
     let (label, md, offset_days): (&'static str, u32, i64) = match num_clubs {
+        n if n > 64 => ("Round of 128", 1, 3),
+        n if n > 32 => ("Round of 64", 3, 2 * 7 + 3),
         n if n > 16 => ("Round of 32", 5, 4 * 7 + 3),
         n if n > 8 => ("Round of 16", 11, 10 * 7 + 3),
         n if n > 4 => ("Quarter-Finals", 17, 16 * 7 + 3),

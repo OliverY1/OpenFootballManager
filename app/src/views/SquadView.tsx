@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Search, Star } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { abilityToStars, formatMoney, posBadgeClass } from '../api';
 import type { SquadPlayerRow } from '../types';
 
@@ -65,11 +65,7 @@ export const SquadView: React.FC<SquadViewProps> = ({ clubName, players, onSelec
   }, [players, search, group, sortKey, sortDir]);
 
   const sortHeader = (key: SortKey, label: string, alignRight = false) => (
-    <th
-      scope="col"
-      className="sortable-th"
-      aria-sort={sortKey === key ? sortDir : undefined}
-    >
+    <th scope="col" className="sortable-th" aria-sort={sortKey === key ? sortDir : undefined}>
       <button
         type="button"
         aria-description="Sortable"
@@ -82,64 +78,64 @@ export const SquadView: React.FC<SquadViewProps> = ({ clubName, players, onSelec
   );
 
   return (
-    <div className="h-full flex flex-col gap-4">
+    <div className="h-full flex flex-col gap-2.5">
       <div className="sr-only-status" role="status">
         {statusMsg}
       </div>
 
       {/* Filter Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 ofm-panel">
+        <div className="flex items-center gap-1.5">
           {Object.keys(POS_GROUPS).map((g) => (
             <button
               key={g}
               type="button"
               onClick={() => setGroup(g)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold tracking-wider transition-colors cursor-pointer ${
+              className={`px-3 py-1.5 text-xs font-bold uppercase tracking-[0.06em] border rounded-[3px] transition-colors cursor-pointer ${
                 group === g
-                  ? 'bg-sky-500/20 text-sky-300 border border-sky-400/50'
-                  : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200'
+                  ? 'bg-[#252b37] text-white border-[#525c70]'
+                  : 'bg-[#11141a] text-[#9aa3b2] border-[#292e3a] hover:text-white'
               }`}
             >
               {g}
             </button>
           ))}
-          <span className="text-xs text-slate-500 ml-2 tabular-nums">
-            Showing {filtered.length} of {players.length} players
+          <span className="text-xs font-mono-num text-[#848d9e] ml-3">
+            {filtered.length} / {players.length} REGISTERED
           </span>
         </div>
 
         <div className="relative">
-          <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[#848d9e] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter squad by name or position..."
-            className="pl-9 pr-3 py-1.5 w-64 rounded-lg bg-slate-900 border border-slate-700/80 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+            placeholder="Filter player or position..."
+            className="ofm-input pl-9 w-64"
           />
         </div>
       </div>
 
-      {/* Semantic Accessible Sortable Data Table */}
+      {/* Dense Accessible Sortable Data Table */}
       <div
         role="region"
         aria-labelledby="squad-table-caption"
         tabIndex={0}
-        className="flex-1 min-h-0 fm-card overflow-auto"
+        className="flex-1 min-h-0 ofm-panel overflow-auto"
       >
-        <table className="w-full min-w-[920px] text-xs tabular-nums border-collapse">
+        <table className="ofm-table min-w-[920px]">
           <caption id="squad-table-caption" className="sr-only">
             {clubName} First Team Squad
           </caption>
-          <thead className="sticky top-0 z-10 bg-[#0d1422] border-b border-slate-800">
+          <thead className="sticky top-0 z-10">
             <tr>
               {sortHeader('shirt_number', '#')}
               {sortHeader('name', 'Player')}
               {sortHeader('position', 'Pos')}
               {sortHeader('age', 'Age', true)}
               {sortHeader('current_ability', 'Ability', true)}
-              <th scope="col" className="px-2.5 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <th scope="col" className="px-2.5 py-2 text-left">
                 Pot. Est.
               </th>
               {sortHeader('condition', 'Cond', true)}
@@ -147,7 +143,7 @@ export const SquadView: React.FC<SquadViewProps> = ({ clubName, players, onSelec
               {sortHeader('market_value', 'Value', true)}
               {sortHeader('appearances', 'Apps', true)}
               {sortHeader('goals', 'G / A', true)}
-              {sortHeader('avg_rating', 'Avg Rat', true)}
+              {sortHeader('avg_rating', 'Rating', true)}
             </tr>
           </thead>
           <tbody>
@@ -155,63 +151,59 @@ export const SquadView: React.FC<SquadViewProps> = ({ clubName, players, onSelec
               const condPct = Math.round(p.condition * 100);
               const stars = abilityToStars(p.current_ability);
               return (
-                <tr
-                  key={p.id}
-                  onClick={() => onSelectPlayer(p.id)}
-                  className="border-b border-slate-800/60 hover:bg-slate-800/55 cursor-pointer transition-colors"
-                >
-                  <td className="px-3 py-2.5 font-bold text-slate-400">{p.shirt_number}</td>
-                  <td className="px-2.5 py-2.5">
-                    <div className="font-semibold text-slate-100">{p.name}</div>
-                    <div className="text-[10px] text-slate-500">{p.nationality}</div>
+                <tr key={p.id} onClick={() => onSelectPlayer(p.id)} className="cursor-pointer">
+                  <td className="px-3.5 py-2.5 font-mono-num font-bold text-[#9aa3b2]">{p.shirt_number}</td>
+                  <td className="px-3 py-2.5">
+                    <span className="font-semibold text-white text-[13px]">{p.name}</span>
+                    <span className="ml-2 text-xs text-[#848d9e]">{p.nationality}</span>
+                    {p.injured_days > 0 && (
+                      <span className="ml-2 px-1.5 py-0.5 bg-[#331a1c] border border-[#7a2e32] text-[#f09294] text-[10px] font-mono-num font-bold rounded-[2px]">
+                        INJ {p.injured_days}d
+                      </span>
+                    )}
                   </td>
-                  <td className="px-2.5 py-2.5">
-                    <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${posBadgeClass(p.position)}`}>
+                  <td className="px-3 py-2.5">
+                    <span className={`px-2 py-0.5 border text-xs font-bold rounded-[2px] ${posBadgeClass(p.position)}`}>
                       {p.position}
                     </span>
                   </td>
-                  <td className="px-2.5 py-2.5 text-right text-slate-300">{p.age}</td>
-                  <td className="px-2.5 py-2.5 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      <span className="font-bold text-white">{p.current_ability}</span>
-                      <span className="inline-flex items-center text-amber-400 text-[10px]">
-                        <Star className="w-3 h-3 fill-amber-400 mr-0.5" />
-                        {stars.toFixed(1)}
-                      </span>
-                    </div>
+                  <td className="px-3 py-2.5 text-right font-mono-num text-[#b4bcc9]">{p.age}</td>
+                  <td className="px-3 py-2.5 text-right font-mono-num">
+                    <span className="font-bold text-white">{p.current_ability}</span>
+                    <span className="ml-2 text-xs text-[#e0b248]">{stars.toFixed(1)}★</span>
                   </td>
-                  <td className="px-2.5 py-2.5 text-slate-400">
+                  <td className="px-3 py-2.5 font-mono-num text-[#9aa3b2]">
                     {p.scout_estimate.potential_low}–{p.scout_estimate.potential_high}
                   </td>
-                  <td className="px-2.5 py-2.5 text-right">
+                  <td className="px-3 py-2.5 text-right">
                     <div className="inline-flex items-center gap-2">
-                      <div className="w-12 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div className="w-12 h-2 bg-[#0e1014] border border-[#292e3a] rounded-[2px] overflow-hidden">
                         <div
                           className={`h-full ${
-                            condPct >= 80 ? 'bg-emerald-400' : condPct >= 60 ? 'bg-amber-400' : 'bg-rose-500'
+                            condPct >= 80 ? 'bg-[#24ad73]' : condPct >= 60 ? 'bg-[#e0b248]' : 'bg-[#d95355]'
                           }`}
                           style={{ width: `${condPct}%` }}
                         />
                       </div>
-                      <span className="w-8 text-slate-200">{condPct}%</span>
+                      <span className="w-9 font-mono-num text-[#e2e7f0]">{condPct}%</span>
                     </div>
                   </td>
-                  <td className="px-2.5 py-2.5 text-right text-slate-300">{formatMoney(p.weekly_wage)}</td>
-                  <td className="px-2.5 py-2.5 text-right font-semibold text-emerald-300">
+                  <td className="px-3 py-2.5 text-right font-mono-num text-[#b4bcc9]">{formatMoney(p.weekly_wage)}</td>
+                  <td className="px-3 py-2.5 text-right font-mono-num font-bold text-[#5ce09e]">
                     {formatMoney(p.market_value)}
                   </td>
-                  <td className="px-2.5 py-2.5 text-right text-slate-300">{p.appearances}</td>
-                  <td className="px-2.5 py-2.5 text-right text-slate-300">
+                  <td className="px-3 py-2.5 text-right font-mono-num text-[#b4bcc9]">{p.appearances}</td>
+                  <td className="px-3 py-2.5 text-right font-mono-num text-[#b4bcc9]">
                     {p.goals} / {p.assists}
                   </td>
-                  <td className="px-3 py-2.5 text-right">
+                  <td className="px-3.5 py-2.5 text-right font-mono-num">
                     <span
-                      className={`px-2 py-0.5 rounded font-bold ${
+                      className={`px-2 py-0.5 rounded-[2px] font-bold ${
                         p.avg_rating >= 7.2
-                          ? 'bg-emerald-500/20 text-emerald-300'
+                          ? 'bg-[#1c362a] text-[#5ce09e]'
                           : p.avg_rating >= 6.6
-                          ? 'bg-sky-500/15 text-sky-300'
-                          : 'text-slate-500'
+                          ? 'bg-[#252b37] text-white'
+                          : 'text-[#848d9e]'
                       }`}
                     >
                       {p.avg_rating > 0 ? p.avg_rating.toFixed(2) : '—'}

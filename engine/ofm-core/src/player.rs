@@ -127,6 +127,10 @@ pub struct Contract {
     pub release_clause: Option<i64>,
     pub is_loan: bool,
     pub loan_from_club_id: Option<String>,
+    #[serde(default)]
+    pub loan_original_wage: Option<i64>,
+    #[serde(default)]
+    pub loan_original_expiry: Option<u32>,
 }
 
 /// Hidden & uncertain development state.

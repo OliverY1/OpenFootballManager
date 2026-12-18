@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Check, Wand2, SlidersHorizontal } from 'lucide-react';
-import { posBadgeClass, rpc } from '../api';
+import { Check } from 'lucide-react';
+import { contrastInkForHex, posBadgeClass, prettyEnum, rpc } from '../api';
 import type { SquadPlayerRow, TeamTactics } from '../types';
 
 interface TacticsViewProps {
@@ -41,9 +41,22 @@ const WIDTHS = ['Narrow', 'Standard', 'Wide'];
 const DIRECTNESS = ['Short', 'Balanced', 'Direct'];
 const TEMPOS = ['Slow', 'Standard', 'High'];
 
-function prettyEnum(s: string): string {
-  return s.replace(/([A-Z])/g, ' $1').trim();
-}
+const SEG_SHORT: Record<string, string> = {
+  VeryDefensive: 'V. Def',
+  Defensive: 'Def',
+  Balanced: 'Bal',
+  Attacking: 'Atk',
+  VeryAttacking: 'V. Atk',
+  VeryLow: 'V. Low',
+  Low: 'Low',
+  Standard: 'Std',
+  High: 'High',
+  VeryHigh: 'V. High',
+  LowBlock: 'Low',
+  MidBlock: 'Mid',
+  HighPress: 'High',
+  Gegenpress: 'Gegen',
+};
 
 export const TacticsView: React.FC<TacticsViewProps> = ({
   tactics,
@@ -73,6 +86,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
   const assignedIds = new Set(local.slots.map((s) => s.player_id).filter(Boolean) as string[]);
 
   const saveTactics = async (next: TeamTactics, autoPick = false, msg = 'Tactical setup saved') => {
+    const prev = local;
     setLocal(next);
     try {
       const res = await rpc<{ tactics: TeamTactics }>('set_tactics', {
@@ -83,6 +97,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
       onTacticsUpdated(res.tactics);
       onToast(msg);
     } catch (e: any) {
+      setLocal(prev);
       onToast(`Error: ${e?.message || 'Failed to save tactics'}`);
     }
   };
@@ -92,7 +107,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
       const res = await rpc<{ tactics: TeamTactics }>('change_formation', { formation_name: name });
       setLocal(res.tactics);
       onTacticsUpdated(res.tactics);
-      onToast(`In-Possession formation switched to ${name}`);
+      onToast(`In-possession shape switched to ${name}`);
     } catch (e: any) {
       onToast(`Error: ${e?.message}`);
     }
@@ -105,7 +120,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
       setLocal(res.tactics);
       onTacticsUpdated(res.tactics);
       if (oopVal) setPitchPhase('out');
-      onToast(oopVal ? `Defensive shape set to ${oopVal}` : 'Defensive shape mirrors attacking formation');
+      onToast(oopVal ? `Out-of-possession shape set to ${oopVal}` : 'Defensive shape mirrors attacking formation');
     } catch (e: any) {
       onToast(`Error: ${e?.message}`);
     }
@@ -138,16 +153,19 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
   };
 
   const assignPlayerToSlot = (slotIdx: number, pid: string, sourceSlot: number | null) => {
+    const candidate = squadMap[pid];
+    if (candidate && candidate.injured_days > 0) {
+      onToast(`${candidate.name} is injured (${candidate.injured_days}d) and unavailable for match selection.`);
+      return;
+    }
     const nextSlots = local.slots.map((s) => ({ ...s }));
     const existingTargetPid = nextSlots[slotIdx].player_id;
-    // If dragged from another slot or already assigned elsewhere, swap cleanly
     const prevIdx = sourceSlot ?? nextSlots.findIndex((s) => s.player_id === pid);
     if (prevIdx >= 0 && prevIdx !== slotIdx) {
       nextSlots[prevIdx].player_id = existingTargetPid;
     }
     nextSlots[slotIdx].player_id = pid;
-    const next = { ...local, slots: nextSlots };
-    saveTactics(next, false, 'Lineup updated');
+    saveTactics({ ...local, slots: nextSlots }, false, 'Lineup updated');
   };
 
   const updateSlotRole = (slotIdx: number, roleId: string) => {
@@ -163,23 +181,21 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
       ...local,
       instructions: { ...local.instructions, [key]: val },
     };
-    saveTactics(next, false, `${prettyEnum(String(key))}: ${prettyEnum(String(val))}`);
+    saveTactics(next, false, `${prettyEnum(String(key))}: ${prettyEnum(val)}`);
   };
 
   const curSlot = local.slots[selectedSlot] || local.slots[0];
 
-  const renderSegmented = (
-    label: string,
-    options: string[],
-    value: string,
-    onChange: (v: string) => void
-  ) => (
+  const renderSegmented = (label: string, options: string[], value: string, onChange: (v: string) => void) => (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-[11px]">
-        <span className="font-semibold uppercase tracking-wider text-slate-400">{label}</span>
-        <span className="font-bold text-sky-300">{prettyEnum(value)}</span>
+      <div className="flex items-center justify-between text-xs">
+        <span className="font-bold uppercase tracking-[0.06em] text-[#9aa3b2]">{label}</span>
+        <span className="font-bold text-white">{prettyEnum(value)}</span>
       </div>
-      <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
+      <div
+        className="grid gap-px bg-[#292e3a] border border-[#292e3a] rounded-[3px] overflow-hidden"
+        style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
+      >
         {options.map((opt) => {
           const active = value === opt;
           return (
@@ -188,13 +204,11 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               type="button"
               onClick={() => onChange(opt)}
               title={prettyEnum(opt)}
-              className={`py-1.5 px-1 rounded text-[10px] font-bold truncate transition-all cursor-pointer border ${
-                active
-                  ? 'bg-sky-500/25 text-sky-200 border-sky-400/70 shadow-inner'
-                  : 'bg-slate-900/90 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+              className={`py-2 px-1 text-[11px] font-semibold truncate transition-colors cursor-pointer ${
+                active ? 'bg-[#2b3242] text-white' : 'bg-[#11141a] text-[#8e97a8] hover:text-white'
               }`}
             >
-              {prettyEnum(opt).replace('Very ', 'V.')}
+              {options.length >= 5 ? SEG_SHORT[opt] || prettyEnum(opt) : prettyEnum(opt)}
             </button>
           );
         })}
@@ -203,80 +217,69 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
   );
 
   return (
-    <div className="h-full grid grid-cols-12 gap-4 min-h-0">
-      {/* Left: Interactive Drag-and-Drop Tactical Pitch */}
-      <section className="col-span-5 fm-card flex flex-col min-h-0 overflow-hidden">
-        <div className="fm-card-header flex-wrap gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-slate-200">Attack</span>
+    <div className="h-full grid grid-cols-12 gap-3 min-h-0">
+      {/* Left: Interactive Tactical Pitch */}
+      <section className="col-span-5 ofm-panel flex flex-col min-h-0 overflow-hidden">
+        <div className="ofm-panel-head flex-wrap gap-2">
+          <div className="flex items-center gap-2 normal-case tracking-normal">
+            <span className="text-[10px] uppercase tracking-[0.08em] text-[#7c8494]">ATK</span>
             <select
               value={local.formation_name}
               onChange={(e) => handleFormationChange(e.target.value)}
-              className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-xs font-bold text-white"
+              className="ofm-select py-0.5 px-2 font-mono-num font-bold"
             >
               {formations.map((f) => (
-                <option key={f} value={f}>
-                  {f}
-                </option>
+                <option key={f} value={f}>{f}</option>
               ))}
             </select>
-            <span className="text-slate-400">Defend</span>
+            <span className="text-[10px] uppercase tracking-[0.08em] text-[#7c8494]">DEF</span>
             <select
               value={local.oop_formation_name || 'SAME'}
               onChange={(e) => handleOopFormationChange(e.target.value)}
-              className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-xs font-bold text-amber-300"
+              className="ofm-select py-0.5 px-2 font-mono-num font-bold text-[#d4a238]"
             >
-              <option value="SAME">Same</option>
+              <option value="SAME">Mirror</option>
               {formations.map((f) => (
-                <option key={f} value={f}>
-                  {f}
-                </option>
+                <option key={f} value={f}>{f}</option>
               ))}
             </select>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 normal-case tracking-normal">
             <button
               type="button"
               onClick={() => setPitchPhase(pitchPhase === 'in' ? 'out' : 'in')}
-              className={`px-2 py-1 rounded-md text-[10px] font-bold border normal-case tracking-normal cursor-pointer ${
-                pitchPhase === 'in'
-                  ? 'bg-sky-500/20 text-sky-300 border-sky-400/50'
-                  : 'bg-amber-500/20 text-amber-300 border-amber-400/50'
-              }`}
+              className="ofm-btn py-1 px-2 text-[10px] uppercase tracking-wider"
             >
-              {pitchPhase === 'in' ? 'Viewing: In Poss.' : 'Viewing: Out of Poss.'}
+              {pitchPhase === 'in' ? 'Phase: In Poss' : 'Phase: Out of Poss'}
             </button>
             <button
               type="button"
               onClick={() => saveTactics(local, true, 'Best XI auto-selected')}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 text-[10px] font-bold normal-case tracking-normal cursor-pointer"
+              className="ofm-btn py-1 px-2 text-[10px] uppercase tracking-wider text-[#5ce09e]"
             >
-              <Wand2 className="w-3 h-3" />
-              Best XI
+              Auto XI
             </button>
           </div>
         </div>
 
-        {/* Visual Pitch Canvas */}
-        <div className="flex-1 p-4 flex items-center justify-center bg-[#091b11] relative overflow-hidden">
+        {/* Pitch Surface */}
+        <div className="flex-1 p-3.5 flex items-center justify-center bg-[#0d1912] relative overflow-hidden">
           <div
-            className="relative w-full h-full max-w-[420px] max-h-[580px] rounded-xl border-2 border-white/35 overflow-hidden shadow-2xl"
+            className="relative w-full h-full max-w-[420px] max-h-[580px] border border-white/40 overflow-hidden"
             style={{
               background:
-                'repeating-linear-gradient(180deg, #1b5e32 0%, #1b5e32 10%, #206b3a 10%, #206b3a 20%)',
+                'repeating-linear-gradient(180deg, #1b5630 0%, #1b5630 10%, #1f6036 10%, #1f6036 20%)',
             }}
           >
-            {/* FIFA Pitch SVG Markings */}
             <svg viewBox="0 0 100 140" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none">
-              <line x1="0" y1="70" x2="100" y2="70" stroke="rgba(255,255,255,0.45)" strokeWidth="0.8" />
-              <circle cx="50" cy="70" r="13" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="0.8" />
-              <rect x="20" y="0" width="60" height="21" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="0.8" />
-              <rect x="36" y="0" width="28" height="8" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="0.8" />
-              <rect x="20" y="119" width="60" height="21" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="0.8" />
-              <rect x="36" y="132" width="28" height="8" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="0.8" />
+              <line x1="0" y1="70" x2="100" y2="70" stroke="rgba(255,255,255,0.4)" strokeWidth="0.7" />
+              <circle cx="50" cy="70" r="13" fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth="0.7" />
+              <rect x="20" y="0" width="60" height="21" fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth="0.7" />
+              <rect x="36" y="0" width="28" height="8" fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth="0.7" />
+              <rect x="20" y="119" width="60" height="21" fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth="0.7" />
+              <rect x="36" y="132" width="28" height="8" fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth="0.7" />
             </svg>
 
-            {/* 11 Interactive Draggable Pitch Nodes (animates smoothly between In & Out of Possession shapes!) */}
             {local.slots.map((slot, idx) => {
               const p = slot.player_id ? squadMap[slot.player_id] : null;
               const surname = p ? p.name.split(' ').slice(-1)[0] : 'Empty';
@@ -312,25 +315,35 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                   }}
                   onClick={() => setSelectedSlot(idx)}
                   style={{ left: `${leftPct}%`, top: `${topPct}%` }}
-                  className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center cursor-pointer group select-none transition-all duration-300"
+                  className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center cursor-pointer group select-none transition-all duration-200"
                 >
                   <div
                     style={{
-                      backgroundColor: idx === 0 ? '#d97706' : clubColors.primary,
-                      color: idx === 0 ? '#ffffff' : clubColors.secondary,
+                      backgroundColor: idx === 0 ? '#c48b22' : clubColors.primary,
+                      color: idx === 0 ? '#ffffff' : contrastInkForHex(clubColors.primary),
                     }}
-                    className={`w-10 h-10 rounded-full flex items-center justify-center font-black text-xs shadow-lg border-2 transition-transform ${
-                      isSel
-                        ? 'border-amber-300 scale-110 ring-4 ring-amber-400/30'
-                        : 'border-white/90 group-hover:scale-105'
+                    className={`w-10 h-10 rounded-full flex items-center justify-center font-display font-bold text-base border-2 shadow-md relative ${
+                      p && p.injured_days > 0
+                        ? 'border-[#d95355]'
+                        : isSel
+                        ? 'border-[#e8c664] scale-110'
+                        : 'border-white/95 group-hover:scale-105'
                     }`}
                   >
                     {p ? p.shirt_number : slot.label}
+                    {p && p.injured_days > 0 && (
+                      <span
+                        title={`Injured (${p.injured_days}d) — will be auto-replaced on kickoff`}
+                        className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#d95355] text-white text-[9px] font-sans font-bold flex items-center justify-center border border-[#0e1014]"
+                      >
+                        +
+                      </span>
+                    )}
                   </div>
-                  <div className="mt-1 px-2 py-0.5 rounded bg-slate-950/90 border border-slate-700/80 text-[10px] font-bold text-white whitespace-nowrap shadow">
+                  <div className="mt-1 px-2 py-0.5 bg-[#0e1014]/92 border border-[#3b4252] rounded-[2px] text-[11px] font-bold text-white whitespace-nowrap leading-none">
                     {surname}
                   </div>
-                  <div className="text-[9px] font-semibold text-emerald-200/90 bg-black/50 px-1.5 rounded mt-0.5 whitespace-nowrap">
+                  <div className="text-[10px] font-mono-num text-[#e2e7f0] bg-black/70 px-1.5 leading-tight mt-0.5 rounded-[2px]">
                     {slot.label}
                   </div>
                 </div>
@@ -341,75 +354,83 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
       </section>
 
       {/* Center: Slot Role Inspector + Draggable Squad Selector */}
-      <section className="col-span-4 flex flex-col gap-4 min-h-0">
+      <section className="col-span-4 flex flex-col gap-3 min-h-0">
         {curSlot && (
-          <div className="fm-card overflow-hidden shrink-0">
-            <div className="fm-card-header">
-              <span className="text-sky-300">
-                Selected Slot: {curSlot.label} ({curSlot.position})
+          <div className="ofm-panel overflow-hidden shrink-0">
+            <div className="ofm-panel-head">
+              <span className="text-white">
+                Slot: {curSlot.label} ({curSlot.position})
               </span>
-              <span className="text-slate-400 normal-case tracking-normal">
+              <span className="normal-case tracking-normal text-[#9da4b0]">
                 {curSlot.player_id && squadMap[curSlot.player_id]
                   ? squadMap[curSlot.player_id].name
                   : 'Unassigned'}
               </span>
             </div>
-            <div className="p-3.5 space-y-2.5">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Player Role (Active in Match Simulation)
+            <div className="p-3 space-y-2">
+              <label className="block text-[10px] font-bold uppercase tracking-[0.08em] text-[#7c8494]">
+                Assigned Role
               </label>
               <select
                 value={curSlot.role}
                 onChange={(e) => updateSlotRole(selectedSlot, e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-semibold text-white"
+                className="ofm-select w-full font-semibold"
               >
                 {roles.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.label}
-                  </option>
+                  <option key={r.id} value={r.id}>{r.label}</option>
                 ))}
               </select>
-              <p className="text-xs text-slate-400 leading-relaxed bg-slate-900/70 p-2.5 rounded-lg border border-slate-800">
+              <p className="text-[11px] text-[#9da4b0] leading-relaxed bg-[#0f1115] p-2.5 border border-[#262a33]">
                 {ROLE_HINTS[curSlot.role] || 'Tactical role modifier active during live spatial simulation.'}
               </p>
             </div>
           </div>
         )}
 
-        <div className="fm-card flex-1 min-h-0 flex flex-col overflow-hidden">
-          <div className="fm-card-header">
-            <span>Drag Player onto Pitch Slot (or Click to Assign)</span>
+        <div className="ofm-panel flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="ofm-panel-head">
+            <span>Squad Pool (Drag or Click to Assign)</span>
+            <span className="font-mono-num text-[#666e7d]">{squad.length}</span>
           </div>
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+          <div className="flex-1 overflow-y-auto divide-y divide-[#1d2028]">
             {squad.map((p) => {
               const inXI = assignedIds.has(p.id);
+              const injured = p.injured_days > 0;
               return (
                 <div
                   key={p.id}
-                  draggable
+                  draggable={!injured}
                   onDragStart={() => {
+                    if (injured) return;
                     setDragPlayerId(p.id);
                     setDragFromSlot(null);
                   }}
                   onClick={() => assignPlayerToSlot(selectedSlot, p.id, null)}
-                  className={`px-3 py-2 rounded-lg border flex items-center justify-between text-xs cursor-grab active:cursor-grabbing transition-colors ${
-                    inXI
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-white'
-                      : 'bg-slate-900/70 border-slate-800/80 text-slate-300 hover:bg-slate-800/70'
+                  className={`px-3.5 py-2.5 flex items-center justify-between text-[13px] ${
+                    injured
+                      ? 'opacity-65 bg-[#1b1416] text-[#c5a8aa] cursor-not-allowed'
+                      : inXI
+                      ? 'bg-[#182720] text-white cursor-grab active:cursor-grabbing'
+                      : 'hover:bg-[#1e232d] text-[#d5dce6] cursor-grab active:cursor-grabbing'
                   }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${posBadgeClass(p.position)}`}>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className={`px-2 py-0.5 border text-[11px] font-bold rounded-[2px] ${posBadgeClass(p.position)}`}>
                       {p.position}
                     </span>
                     <span className="font-semibold truncate">{p.name}</span>
+                    {injured && (
+                      <span className="px-1.5 py-0.5 bg-[#331a1c] border border-[#7a2e32] text-[#f09294] text-[10px] font-mono-num font-bold rounded-[2px] shrink-0">
+                        INJ {p.injured_days}d
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center gap-2.5 shrink-0 tabular-nums">
-                    <span className="text-slate-400">CA {p.current_ability}</span>
-                    <span className={p.condition >= 0.8 ? 'text-emerald-400' : 'text-amber-400'}>
+                  <div className="flex items-center gap-3 shrink-0 font-mono-num text-xs">
+                    <span className="text-[#9aa3b2]">CA {p.current_ability}</span>
+                    <span className={p.condition >= 0.8 ? 'text-[#5ce09e]' : 'text-[#e0b248]'}>
                       {Math.round(p.condition * 100)}%
                     </span>
-                    {inXI && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                    {inXI && <Check className="w-4 h-4 text-[#5ce09e]" />}
                   </div>
                 </div>
               );
@@ -418,15 +439,12 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
         </div>
       </section>
 
-      {/* Right: Team Tactical Instructions */}
-      <section className="col-span-3 fm-card flex flex-col min-h-0 overflow-hidden">
-        <div className="fm-card-header">
-          <span className="flex items-center gap-2 text-slate-200">
-            <SlidersHorizontal className="w-4 h-4 text-sky-400" />
-            Team Instructions
-          </span>
+      {/* Right: Team Instructions, Opposition & Set Pieces */}
+      <section className="col-span-3 ofm-panel flex flex-col min-h-0 overflow-hidden">
+        <div className="ofm-panel-head">
+          <span>Tactical Instructions</span>
         </div>
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
           {renderSegmented('Mentality', MENTALITIES, local.instructions.mentality, (v) =>
             updateInstruction('mentality', v)
           )}
@@ -436,15 +454,15 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
           {renderSegmented('Pressing', PRESSINGS, local.instructions.pressing_intensity, (v) =>
             updateInstruction('pressing_intensity', v)
           )}
-          {renderSegmented('Playing Width', WIDTHS, local.instructions.playing_width, (v) =>
+          {renderSegmented('Width', WIDTHS, local.instructions.playing_width, (v) =>
             updateInstruction('playing_width', v)
           )}
-          {renderSegmented('Passing Style', DIRECTNESS, local.instructions.passing_directness, (v) =>
+          {renderSegmented('Directness', DIRECTNESS, local.instructions.passing_directness, (v) =>
             updateInstruction('passing_directness', v)
           )}
           {renderSegmented('Tempo', TEMPOS, local.instructions.tempo, (v) => updateInstruction('tempo', v))}
 
-          <div className="pt-2 border-t border-slate-800 space-y-2.5">
+          <div className="pt-2.5 border-t border-[#262a33] space-y-2">
             {(
               [
                 ['counter_attack', 'Counter-Attack on Transitions'],
@@ -452,20 +470,20 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                 ['offside_trap', 'Use High Offside Trap'],
               ] as const
             ).map(([k, lbl]) => (
-              <label key={k} className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
+              <label key={k} className="flex items-center justify-between text-xs text-[#d8dce3] cursor-pointer">
                 <span>{lbl}</span>
                 <input
                   type="checkbox"
                   checked={local.instructions[k]}
                   onChange={(e) => updateInstruction(k, e.target.checked)}
-                  className="w-4 h-4 rounded"
+                  className="w-3.5 h-3.5"
                 />
               </label>
             ))}
           </div>
 
-          <div className="pt-3 border-t border-slate-800 space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+          <div className="pt-2.5 border-t border-[#262a33] space-y-2">
+            <div className="text-[10px] font-bold uppercase tracking-[0.09em] text-[#d4a238]">
               Opposition Instructions
             </div>
             {(
@@ -475,30 +493,30 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                 ['show_onto_weaker_foot', 'Show Wingers Onto Weaker Foot'],
               ] as const
             ).map(([k, lbl]) => (
-              <label key={k} className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
+              <label key={k} className="flex items-center justify-between text-xs text-[#d8dce3] cursor-pointer">
                 <span>{lbl}</span>
                 <input
                   type="checkbox"
                   checked={oppIns[k]}
                   onChange={(e) => updateOppInstruction(k, e.target.checked)}
-                  className="w-4 h-4 rounded"
+                  className="w-3.5 h-3.5"
                 />
               </label>
             ))}
           </div>
 
-          <div className="pt-3 border-t border-slate-800 space-y-2.5">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+          <div className="pt-2.5 border-t border-[#262a33] space-y-2">
+            <div className="text-[10px] font-bold uppercase tracking-[0.09em] text-[#9da4b0]">
               Set-Piece Routines
             </div>
             <div>
-              <label className="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+              <label className="block text-[10px] uppercase tracking-[0.07em] text-[#666e7d] mb-1">
                 Attacking Corners
               </label>
               <select
                 value={setPieces.attacking_corners}
                 onChange={(e) => updateSetPiece('attacking_corners', e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                className="ofm-select w-full"
               >
                 <option value="Mixed">Mixed Delivery</option>
                 <option value="NearPost">Whip to Near Post</option>
@@ -507,13 +525,13 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">
+              <label className="block text-[10px] uppercase tracking-[0.07em] text-[#666e7d] mb-1">
                 Attacking Free Kicks
               </label>
               <select
                 value={setPieces.attacking_free_kicks}
                 onChange={(e) => updateSetPiece('attacking_free_kicks', e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                className="ofm-select w-full"
               >
                 <option value="DirectOrCross">Direct Shot / Box Delivery</option>
                 <option value="ShortBuildUp">Short Quick Restart</option>
