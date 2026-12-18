@@ -41,12 +41,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="h-full overflow-y-auto pr-1 flex flex-col gap-3.5">
-      {/* 1. Compact Club Status Ribbon (zero duplication with the top header!) */}
+      {/* 1. Compact Club Status Ribbon */}
       <section
         className="ofm-panel px-4 py-2.5 flex flex-wrap items-center justify-between gap-4 shrink-0"
         style={{
-          borderLeft: `4px solid ${uc.primary_color}`,
-          background: `linear-gradient(90deg, ${uc.primary_color}1e 0%, #171b23 28%, #151820 100%)`,
+          borderLeft: `3px solid ${uc.primary_color}`,
         }}
       >
         <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -184,12 +183,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="col-span-7 flex flex-col justify-between">
               {nf ? (
                 <>
-                  <div
-                    className="flex-1 px-5 py-6 grid grid-cols-11 items-center gap-2"
-                    style={{
-                      background: `linear-gradient(90deg, ${homeCol}26 0%, #151921 40%, #151921 60%, ${awayCol}26 100%)`,
-                    }}
-                  >
+                  <div className="flex-1 px-5 py-6 bg-[#101318] grid grid-cols-11 items-center gap-2">
                     <div className="col-span-4 flex flex-col items-center text-center gap-2">
                       <ClubCrest
                         clubId={nf.home_club_id}
@@ -577,31 +571,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span className="text-white">Manager Inbox &amp; Club Wire</span>
             <span className="font-mono-num text-[#848d9e]">{data.news.length} ITEMS</span>
           </div>
-          <div className="divide-y divide-[#222731] flex-1 overflow-y-auto max-h-[300px]">
-            {data.news.map((item, idx) => {
-              const h = item.headline.toLowerCase();
-              const accent =
-                h.includes('bid') || h.includes('cup') || h.includes('season')
-                  ? '#e0b248'
-                  : h.includes('scout')
-                  ? '#5ba0de'
-                  : h.includes('matchday') || h.includes('transfer')
-                  ? '#24ad73'
-                  : '#3b4252';
-              return (
-                <article
-                  key={idx}
-                  className="px-4 py-3 hover:bg-[#1d222c] transition-colors"
-                  style={{ boxShadow: `inset 3px 0 0 0 ${accent}` }}
-                >
-                  <div className="flex items-baseline justify-between gap-3">
-                    <h3 className="text-[13px] font-bold text-white leading-snug">{item.headline}</h3>
-                    <span className="text-xs font-mono-num text-[#848d9e] shrink-0">{item.date}</span>
-                  </div>
-                  <p className="text-xs text-[#b4bcc9] mt-1 leading-relaxed">{item.body}</p>
-                </article>
-              );
-            })}
+          <div className="divide-y divide-[#1e222a] flex-1 overflow-y-auto max-h-[300px]">
+            {data.news.map((item, idx) => (
+              <article key={idx} className="px-4 py-3 hover:bg-[#191d24] transition-colors">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h3 className="text-[13px] font-semibold text-white leading-snug">{item.headline}</h3>
+                  <span className="text-xs font-mono-num text-[#7c8594] shrink-0">{item.date}</span>
+                </div>
+                <p className="text-xs text-[#9aa3b2] mt-1 leading-relaxed">{item.body}</p>
+              </article>
+            ))}
           </div>
         </section>
       </div>

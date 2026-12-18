@@ -46,14 +46,14 @@ export function attrColorClass(val: number): string {
   return 'bg-[#13151a] text-[#6d7483] border-[#22252e]';
 }
 
-/** Flat positional tag with solid left color accent — no translucent neon pills. */
+/** Crisp flat positional tag — disciplined muted palette without bright left stripes. */
 export function posBadgeClass(pos: string): string {
-  if (pos === 'GK') return 'bg-[#1c1a14] text-[#e0b85c] border-l-2 border-l-[#d4a238] border-[#2c2920]';
+  if (pos === 'GK') return 'bg-[#1e1b13] text-[#e0b85c] border-[#3a3320]';
   if (['LB', 'CB', 'RB', 'LWB', 'RWB'].includes(pos))
-    return 'bg-[#151c24] text-[#83b5e3] border-l-2 border-l-[#4c88c4] border-[#25303d]';
+    return 'bg-[#141c24] text-[#83b5e3] border-[#263647]';
   if (['DM', 'CM', 'LM', 'RM', 'AM'].includes(pos))
-    return 'bg-[#14201a] text-[#6dc999] border-l-2 border-l-[#289c66] border-[#23362c]';
-  return 'bg-[#221617] text-[#e38688] border-l-2 border-l-[#c94648] border-[#382325]';
+    return 'bg-[#132019] text-[#6dc999] border-[#233d30]';
+  return 'bg-[#231517] text-[#e38688] border-[#3f2528]';
 }
 
 export function abilityToStars(ca: number): number {

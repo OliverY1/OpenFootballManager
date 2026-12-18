@@ -535,13 +535,8 @@ export default function App() {
       {/* Top Club Identity Stripe */}
       <div className="h-1 w-full shrink-0" style={{ backgroundColor: uc.primary_color }} />
 
-      {/* Top Command Bar with Subtle Club Atmosphere Wash */}
-      <header
-        className="h-[62px] flex items-stretch justify-between border-b border-[#292e3a] shrink-0"
-        style={{
-          background: `linear-gradient(90deg, ${uc.primary_color}26 0%, #151820 34%, #13161d 100%)`,
-        }}
-      >
+      {/* Top Command Bar */}
+      <header className="h-[60px] flex items-stretch justify-between bg-[#13161b] border-b border-[#232830] shrink-0">
         {/* Club Identity Block */}
         <div className="flex items-center gap-3.5 px-5 min-w-0">
           <ClubCrest
@@ -572,7 +567,7 @@ export default function App() {
           {toast && (
             <div
               title={toast}
-              className="self-center mr-3 px-3 py-1.5 bg-[#1e222b] border-l-3 border-l-[#24ad73] border border-[#3b4252] rounded-[3px] text-[#f3f5f8] text-xs font-medium max-w-[280px] truncate"
+              className="self-center mr-3 px-3 py-1.5 bg-[#1b2029] border border-[#323946] rounded-[3px] text-[#eef1f5] text-xs font-medium max-w-[280px] truncate"
             >
               {toast}
             </div>
@@ -640,7 +635,7 @@ export default function App() {
               type="button"
               disabled={!dashboard.next_fixture}
               onClick={startNextMatch}
-              className="px-6 flex items-center gap-2.5 bg-gradient-to-b from-[#24ad73] to-[#1a8a5b] hover:brightness-110 disabled:opacity-35 text-white font-display text-lg font-bold uppercase tracking-[0.06em] border-l border-[#32c484] cursor-pointer transition-all"
+              className="px-6 flex items-center gap-2.5 bg-[#1d8f5f] hover:bg-[#22a36c] disabled:opacity-35 text-white font-display text-lg font-bold uppercase tracking-[0.05em] border-l border-[#28a871] cursor-pointer transition-colors"
             >
               <Play className="w-4 h-4 fill-current" />
               {!dashboard.next_fixture
@@ -672,7 +667,7 @@ export default function App() {
                       active
                         ? {
                             boxShadow: `inset 3px 0 0 0 ${uc.primary_color}`,
-                            background: `linear-gradient(90deg, ${uc.primary_color}22 0%, #1e232d 45%)`,
+                            backgroundColor: '#1b2029',
                           }
                         : undefined
                     }
@@ -804,12 +799,9 @@ export default function App() {
         onClose={() => setShowShortcuts(false)}
         className="ofm-dialog"
       >
-        <div className="ofm-panel p-5 bg-[#151820] border border-[#3a4252]">
-          <div className="flex items-center justify-between pb-2.5 border-b border-[#292e3a]">
-            <h1
-              id="shortcuts-dialog-title"
-              className="font-display text-xl font-bold uppercase tracking-[0.05em] text-white"
-            >
+        <div className="ofm-panel p-5 bg-[#13161b] border border-[#323946]">
+          <div className="flex items-center justify-between pb-2.5 border-b border-[#232830]">
+            <h1 id="shortcuts-dialog-title" className="text-base font-bold text-white">
               Keyboard Shortcuts
             </h1>
             <button
@@ -849,12 +841,9 @@ export default function App() {
         onClose={() => setShowSaveModal(false)}
         className="ofm-dialog"
       >
-        <div className="ofm-panel p-5 bg-[#151820] border border-[#3a4252] space-y-4">
-          <div className="flex items-center justify-between pb-2.5 border-b border-[#292e3a]">
-            <h1
-              id="save-career-dialog-title"
-              className="font-display text-xl font-bold uppercase tracking-[0.05em] text-white"
-            >
+        <div className="ofm-panel p-5 bg-[#13161b] border border-[#323946] space-y-4">
+          <div className="flex items-center justify-between pb-2.5 border-b border-[#232830]">
+            <h1 id="save-career-dialog-title" className="text-base font-bold text-white">
               Save Career
             </h1>
             <button
@@ -994,11 +983,8 @@ export default function App() {
         onClose={() => setConfirmLeaveMatch(false)}
         className="ofm-dialog"
       >
-        <div className="ofm-panel p-5 bg-[#151820] border border-[#7a2e32]">
-          <h1
-            id="leave-match-dialog-title"
-            className="font-display text-xl font-bold uppercase tracking-[0.05em] text-white"
-          >
+        <div className="ofm-panel p-5 bg-[#13161b] border border-[#61272b]">
+          <h1 id="leave-match-dialog-title" className="text-base font-bold text-white">
             Abandon Live Match?
           </h1>
           <p className="text-xs text-[#b4bcc9] mt-2 leading-relaxed">

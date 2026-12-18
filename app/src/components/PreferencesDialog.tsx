@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Cloud, HardDrive, Settings, User } from 'lucide-react';
+import { Cloud, HardDrive } from 'lucide-react';
 import type { CloudStatus, UserPrefs } from '../types';
 import { GoogleDriveConnectCard } from './GoogleDriveConnectCard';
 
@@ -102,13 +102,9 @@ export const PreferencesDialog: React.FC<PreferencesDialogProps> = ({
       className="ofm-dialog"
       style={{ maxWidth: 'min(94vw, 34rem)' }}
     >
-      <div className="ofm-panel p-5 bg-[#151820] border border-[#3a4252] space-y-4">
-        <div className="flex items-center justify-between pb-2.5 border-b border-[#292e3a]">
-          <h1
-            id="prefs-dialog-title"
-            className="font-display text-xl font-bold uppercase tracking-[0.05em] text-white flex items-center gap-2"
-          >
-            <Settings className="w-4 h-4 text-[#5ce09e]" />
+      <div className="ofm-panel p-5 bg-[#13161b] border border-[#323946] space-y-4">
+        <div className="flex items-center justify-between pb-2.5 border-b border-[#232830]">
+          <h1 id="prefs-dialog-title" className="text-base font-bold text-white">
             Manager Profile &amp; Save Storage
           </h1>
           <button type="button" onClick={onClose} className="ofm-btn py-1 px-2 text-xs">
@@ -118,10 +114,7 @@ export const PreferencesDialog: React.FC<PreferencesDialogProps> = ({
 
         {/* Manager Profile Section */}
         <div className="space-y-2.5">
-          <div className="text-[11px] font-bold uppercase tracking-[0.07em] text-[#e0b248] flex items-center gap-1.5">
-            <User className="w-3.5 h-3.5" />
-            Manager Identity
-          </div>
+          <div className="text-xs font-semibold text-[#adb5c2]">Manager Identity</div>
           <div className="grid grid-cols-12 gap-2.5">
             <div className="col-span-6">
               <label className="block text-[10px] uppercase tracking-[0.07em] text-[#848d9e] mb-1">
@@ -172,40 +165,38 @@ export const PreferencesDialog: React.FC<PreferencesDialogProps> = ({
         </div>
 
         {/* Default Save Storage Section */}
-        <div className="space-y-2.5 pt-2 border-t border-[#262b36]">
-          <div className="text-[11px] font-bold uppercase tracking-[0.07em] text-[#6baee8]">
-            Default Save Storage
-          </div>
+        <div className="space-y-2.5 pt-3 border-t border-[#232830]">
+          <div className="text-xs font-semibold text-[#adb5c2]">Default Save Storage</div>
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => setStorage('local')}
-              className={`p-3 rounded-[4px] border text-left cursor-pointer transition-colors ${
+              className={`p-3 rounded-[3px] border text-left cursor-pointer transition-colors ${
                 storage === 'local'
-                  ? 'bg-[#17261f] border-[#24ad73] text-white'
-                  : 'bg-[#11141a] border-[#292e3a] text-[#b4bcc9] hover:border-[#4b5568]'
+                  ? 'bg-[#17221c] border-[#269162] text-white'
+                  : 'bg-[#0f1216] border-[#232830] text-[#adb5c2] hover:border-[#3c4454]'
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-bold">
                 <HardDrive className="w-4 h-4 text-[#5ce09e]" />
                 Local Disk
               </div>
-              <p className="text-[11px] text-[#848d9e] mt-1">Offline SQLite with 3 rolling backups.</p>
+              <p className="text-[11px] text-[#7c8594] mt-1">Offline SQLite with 3 rolling backups.</p>
             </button>
             <button
               type="button"
               onClick={() => setStorage('gdrive')}
-              className={`p-3 rounded-[4px] border text-left cursor-pointer transition-colors ${
+              className={`p-3 rounded-[3px] border text-left cursor-pointer transition-colors ${
                 storage === 'gdrive'
-                  ? 'bg-[#15202e] border-[#5ba0de] text-white'
-                  : 'bg-[#11141a] border-[#292e3a] text-[#b4bcc9] hover:border-[#4b5568]'
+                  ? 'bg-[#141e29] border-[#4b89c4] text-white'
+                  : 'bg-[#0f1216] border-[#232830] text-[#adb5c2] hover:border-[#3c4454]'
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-bold">
                 <Cloud className="w-4 h-4 text-[#6baee8]" />
                 Google Drive
               </div>
-              <p className="text-[11px] text-[#848d9e] mt-1">Local copy + automatic Drive cloud sync.</p>
+              <p className="text-[11px] text-[#7c8594] mt-1">Local copy + automatic Drive cloud sync.</p>
             </button>
           </div>
 

@@ -268,9 +268,7 @@ export const CareerHubView: React.FC<{
             <section className="ofm-panel p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white">
-                    Board Confidence & Security
-                  </h3>
+                  <h3 className="text-sm font-bold text-white">Board Confidence &amp; Security</h3>
                   <p className="text-xs text-[#9aa3b2] mt-0.5">{bc.board_summary}</p>
                 </div>
                 <div className="flex items-center gap-3 shrink-0 font-mono-num">
@@ -298,7 +296,7 @@ export const CareerHubView: React.FC<{
                       <span className="text-[#c5ccd8] font-medium">{m.label}</span>
                       <span className={`font-mono-num font-bold ${scoreTone(m.score)}`}>{m.score}%</span>
                     </div>
-                    <div className="h-1.5 bg-[#1e232e] rounded-full mt-2 overflow-hidden">
+                    <div className="h-1.5 bg-[#1e232e] rounded-[2px] mt-2 overflow-hidden">
                       <div
                         className="h-full transition-all"
                         style={{ width: `${m.score}%`, backgroundColor: barTone(m.score) }}
@@ -314,9 +312,7 @@ export const CareerHubView: React.FC<{
             <section className="ofm-panel p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white">
-                    Boardroom Requests
-                  </h3>
+                  <h3 className="text-sm font-bold text-white">Boardroom Requests</h3>
                   <div className="text-xs text-[#9aa3b2]">
                     Training {fac.training_facilities}/20 • Youth Academy {fac.youth_facilities}/20 • Head Coach Rating{' '}
                     {fac.head_coach_rating}/20
@@ -383,9 +379,7 @@ export const CareerHubView: React.FC<{
           {/* Right 5 cols: Club History + Trophy Cabinet */}
           <div className="col-span-12 lg:col-span-5 flex flex-col gap-3.5">
             <section className="ofm-panel p-4 flex flex-col gap-2.5">
-              <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white">
-                Managerial History
-              </h3>
+              <h3 className="text-sm font-bold text-white">Managerial History</h3>
               <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Managerial history">
                 <table className="ofm-table text-[13px]">
                   <thead>
@@ -417,9 +411,7 @@ export const CareerHubView: React.FC<{
             </section>
 
             <section className="ofm-panel p-4 flex flex-col gap-2.5 flex-1">
-              <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white">
-                Trophy Cabinet
-              </h3>
+              <h3 className="text-sm font-bold text-white">Trophy Cabinet</h3>
               {mgr.trophies.length === 0 ? (
                 <div className="text-xs text-[#848d9e] py-4 border border-dashed border-[#292e3a] rounded-[4px] text-center">
                   No major trophies won yet. Win a league title or the domestic cup to etch your name into history.
@@ -429,7 +421,7 @@ export const CareerHubView: React.FC<{
                   {mgr.trophies.map((t, i) => (
                     <div
                       key={i}
-                      className="flex items-center justify-between px-3 py-2 bg-[#14171f] border-l-2 border-l-[#e0b248] border border-[#2a303d] rounded-[4px]"
+                      className="flex items-center justify-between px-3 py-2 bg-[#101318] border border-[#232830] rounded-[3px]"
                     >
                       <div>
                         <div className="text-sm font-semibold text-white">{t.competition_name}</div>
@@ -452,7 +444,7 @@ export const CareerHubView: React.FC<{
             {/* Open Vacancies */}
             <section className="ofm-panel p-3.5 shrink-0">
               <div className="flex items-center justify-between mb-2">
-                <h3 className="font-display text-base font-bold uppercase tracking-[0.04em] text-white">
+                <h3 className="text-sm font-bold text-white">
                   Open Managerial Vacancies ({jobs.vacancies.length})
                 </h3>
                 <span className="text-xs text-[#9aa3b2]">
@@ -470,7 +462,7 @@ export const CareerHubView: React.FC<{
                   {jobs.vacancies.map((v) => (
                     <div
                       key={v.club_id}
-                      className="p-3 bg-[#13161d] border-l-2 border-l-[#e0b248] border border-[#2c3342] rounded-[4px] flex items-center justify-between gap-3"
+                      className="p-3 bg-[#101318] border border-[#29303c] rounded-[3px] flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
                         <div className="text-sm font-bold text-white truncate">{v.club_name}</div>
@@ -497,9 +489,7 @@ export const CareerHubView: React.FC<{
             {/* All League Managers Table */}
             <section className="ofm-panel flex-1 min-h-0 flex flex-col overflow-hidden">
               <div className="px-4 py-2.5 border-b border-[#262b36] flex items-center justify-between shrink-0">
-                <h3 className="font-display text-base font-bold uppercase tracking-[0.04em] text-white">
-                  League-Wide Job Security
-                </h3>
+                <h3 className="text-sm font-bold text-white">League-Wide Job Security</h3>
                 <div className="flex items-center gap-1.5 text-xs">
                   {[
                     { tier: 0, label: 'All Tiers' },
@@ -589,9 +579,7 @@ export const CareerHubView: React.FC<{
 
           {/* Right 4 cols: Managerial Movements Feed */}
           <section className="col-span-12 lg:col-span-4 ofm-panel p-4 flex flex-col min-h-0 overflow-hidden">
-            <h3 className="font-display text-base font-bold uppercase tracking-[0.04em] text-white mb-2.5 shrink-0">
-              Managerial Movements Log
-            </h3>
+            <h3 className="text-sm font-bold text-white mb-2.5 shrink-0">Managerial Movements Log</h3>
             <div className="flex-1 overflow-y-auto flex flex-col gap-2 pr-1">
               {jobs.movements.length === 0 ? (
                 <div className="text-xs text-[#848d9e] py-4 text-center border border-dashed border-[#292e3a] rounded-[4px]">
@@ -602,9 +590,7 @@ export const CareerHubView: React.FC<{
                 jobs.movements.map((m, idx) => (
                   <div
                     key={idx}
-                    className={`p-2.5 rounded-[4px] bg-[#12151c] border border-[#252a36] border-l-2 ${
-                      m.action === 'Sacked' ? 'border-l-[#d44c4c]' : 'border-l-[#24ad73]'
-                    }`}
+                    className="p-2.5 rounded-[3px] bg-[#101318] border border-[#232830]"
                   >
                     <div className="flex justify-between text-xs">
                       <span className="font-semibold text-white">{m.club_name}</span>
@@ -711,8 +697,8 @@ const AwardsPanel: React.FC<{
             <div
               key={w.award_name}
               onClick={() => clickable && onSelectPlayer(w.recipient_id)}
-              className={`ofm-panel p-3.5 border-l-2 border-l-[#e0b248] ${
-                clickable ? 'cursor-pointer hover:border-[#4b5568]' : ''
+              className={`ofm-panel p-3.5 ${
+                clickable ? 'cursor-pointer hover:border-[#414a5c]' : ''
               }`}
             >
               <div className="flex items-center justify-between">
@@ -736,7 +722,7 @@ const AwardsPanel: React.FC<{
       {/* Team of the Season (4-3-3 Best XI) */}
       <section className="ofm-panel p-4">
         <div className="flex items-center justify-between mb-3">
-          <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white">
+          <h3 className="text-sm font-bold text-white">
             {selectedArchiveIdx === -1 ? 'Live' : active.season} Team of the Season (4-3-3) — {active.league_name}
           </h3>
           <span className="text-xs text-[#848d9e]">Click any player to open their profile</span>
@@ -896,8 +882,8 @@ export const MediaDeskView: React.FC<{
           <p className="text-sm text-[#e1e6ef] mt-1 leading-relaxed">{briefing.opponent_style_summary}</p>
         </div>
 
-        <div className="bg-[#12151c] border-l-2 border-l-[#e0b248] border border-[#242934] rounded-[4px] p-3">
-          <div className="text-[11px] uppercase tracking-[0.06em] text-[#e0b248] font-semibold">
+        <div className="bg-[#101318] border border-[#232830] rounded-[3px] p-3">
+          <div className="text-[11px] uppercase tracking-[0.06em] text-[#d8aa45] font-semibold">
             Primary Danger Man
           </div>
           <div className="text-sm font-semibold text-white mt-1">{briefing.danger_man}</div>
@@ -963,7 +949,7 @@ export const MediaDeskView: React.FC<{
         </div>
 
         {outcome && (
-          <div className="p-3.5 rounded-[4px] bg-[#131d19] border-l-3 border-l-[#24ad73] border border-[#26473a]">
+          <div className="p-3.5 rounded-[3px] bg-[#121c17] border border-[#244939]">
             <div className="text-[11px] uppercase tracking-[0.06em] text-[#5ce09e] font-semibold">
               Published Headline
             </div>

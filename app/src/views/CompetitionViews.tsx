@@ -1054,9 +1054,9 @@ export const ClubInfoView: React.FC<{ onRefreshDashboard?: () => void }> = ({ on
       <section className="col-span-6 ofm-panel overflow-hidden">
         <div className="ofm-panel-head">Club Identity &amp; Facilities</div>
         <div
-          className="p-4 flex items-center gap-4 border-b border-[#292e3a]"
+          className="p-4 flex items-center gap-4 bg-[#171b22] border-b border-[#232830]"
           style={{
-            background: `linear-gradient(115deg, ${club.primary_color}2e 0%, #191d25 60%)`,
+            borderTop: `3px solid ${club.primary_color}`,
           }}
         >
           <ClubCrest

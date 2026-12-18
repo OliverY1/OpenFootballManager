@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, Flame, GitBranch, Target } from 'lucide-react';
+import { BarChart3, GitBranch } from 'lucide-react';
 import { rpc } from '../api';
 import type {
   ClubAnalyticsRow,
@@ -142,9 +142,9 @@ export const DataHubView: React.FC<{
       {subTab === 'match' && (
         <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-y-auto pr-1">
           {!selectedMatch ? (
-            <div className="ofm-panel p-8 text-center text-sm text-[#9aa3b2]">
-              No completed matches yet this season. Play Matchday 1 to unlock full Pass Networks, 12×8 Pitch Heatmaps,
-              Field Tilt, and Shot Maps generated from live simulation events.
+            <div className="ofm-panel p-8 text-center text-sm text-[#8d96a6]">
+              No completed matches yet this season. Play your opening fixture to inspect pass networks, 12×8 pitch
+              heatmaps, field tilt, and shot maps.
             </div>
           ) : (
             <>
@@ -199,8 +199,7 @@ export const DataHubView: React.FC<{
                 <div className="col-span-12 xl:col-span-6 ofm-panel p-4 flex flex-col gap-2.5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white flex items-center gap-2">
-                        <GitBranch className="w-4 h-4 text-[#5ce09e]" />
+                      <h3 className="text-sm font-bold text-white">
                         Pass Network — {focusSide === 'Home' ? selectedMatch.homeName : selectedMatch.awayName}
                       </h3>
                       <div className="text-xs text-[#848d9e]">
@@ -219,9 +218,8 @@ export const DataHubView: React.FC<{
                 <div className="col-span-12 xl:col-span-6 ofm-panel p-4 flex flex-col gap-2.5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white flex items-center gap-2">
-                        <Flame className="w-4 h-4 text-[#e0b248]" />
-                        12×8 Possession Heatmap & Territory Tilt
+                      <h3 className="text-sm font-bold text-white">
+                        12×8 Possession Heatmap &amp; Territory Tilt
                       </h3>
                       <div className="text-xs text-[#848d9e]">
                         Simulated ball control zones normalized left-to-right attacking direction (→)
@@ -272,8 +270,7 @@ export const DataHubView: React.FC<{
               {/* Row 2: Match Shot Map + Top Match Performers */}
               <div className="grid grid-cols-12 gap-3.5">
                 <div className="col-span-12 xl:col-span-5 ofm-panel p-4 flex flex-col gap-2.5">
-                  <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white flex items-center gap-2">
-                    <Target className="w-4 h-4 text-[#5ce09e]" />
+                  <h3 className="text-sm font-bold text-white">
                     Match Shot Map ({selectedMatch.record.stats.shots_log?.length || 0} Shots)
                   </h3>
                   <MatchShotMapSvg
@@ -284,7 +281,7 @@ export const DataHubView: React.FC<{
                 </div>
 
                 <div className="col-span-12 xl:col-span-7 ofm-panel p-4 flex flex-col gap-2">
-                  <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white">
+                  <h3 className="text-sm font-bold text-white">
                     Top Match Performers ({focusSide === 'Home' ? selectedMatch.homeName : selectedMatch.awayName})
                   </h3>
                   <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Top match performers">
@@ -349,7 +346,7 @@ export const DataHubView: React.FC<{
             <>
               <div className="grid grid-cols-12 gap-3.5">
                 <div className="col-span-12 xl:col-span-6 ofm-panel p-4 flex flex-col gap-2">
-                  <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white">
+                  <h3 className="text-sm font-bold text-white">
                     Attacking xG vs Defensive xGA (Per Match)
                   </h3>
                   <div className="text-xs text-[#848d9e]">
@@ -368,7 +365,7 @@ export const DataHubView: React.FC<{
                 </div>
 
                 <div className="col-span-12 xl:col-span-6 ofm-panel p-4 flex flex-col gap-2">
-                  <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white">
+                  <h3 className="text-sm font-bold text-white">
                     Possession % vs Pressing Intensity (PPDA)
                   </h3>
                   <div className="text-xs text-[#848d9e]">
@@ -388,7 +385,7 @@ export const DataHubView: React.FC<{
               </div>
 
               <section className="ofm-panel p-4">
-                <h3 className="font-display text-lg font-bold uppercase tracking-[0.04em] text-white mb-2.5">
+                <h3 className="text-sm font-bold text-white mb-2.5">
                   {hub.competition_name} — Season Analytics Ledger
                 </h3>
                 <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Season analytics ledger">

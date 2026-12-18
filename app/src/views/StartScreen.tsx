@@ -198,25 +198,18 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   return (
     <div className="h-full w-full flex flex-col bg-[#0e1014] text-[#f3f5f8] overflow-hidden">
       {/* Top Masthead */}
-      <header className="h-16 px-6 flex items-center justify-between border-b border-[#292e3a] bg-[#14171f] shrink-0">
+      <header className="h-15 px-6 flex items-center justify-between border-b border-[#232830] bg-[#13161b] shrink-0">
         <div className="flex items-center gap-3.5">
           <img
             src="./logo.png"
             alt="Open Football Manager logo"
-            className="w-11 h-11 rounded-[5px] border border-[#3b4252] shadow-sm shrink-0"
+            className="w-10 h-10 rounded-[3px] border border-[#323946] shrink-0"
           />
-          <div>
-            <div className="flex items-baseline gap-3">
-              <h1 className="font-display text-3xl font-bold tracking-[0.05em] uppercase text-white leading-none">
-                Open Football Manager
-              </h1>
-              <span className="font-mono-num text-xs font-bold text-[#c5ccd8] px-2 py-0.5 bg-[#1e222b] border border-[#3b4252] rounded-[3px]">
-                v{engineVersion || '1.0.0'}
-              </span>
-            </div>
-            <p className="text-xs text-[#848d9e] mt-0.5">
-              2.5D Broadcast Match Engine • Pro Data Hub • Career &amp; Boardroom • Modding SDK
-            </p>
+          <div className="flex items-baseline gap-2.5">
+            <h1 className="font-display text-2xl font-bold tracking-[0.04em] uppercase text-white leading-none">
+              Open Football Manager
+            </h1>
+            <span className="font-mono-num text-xs text-[#7c8594]">v{engineVersion || '1.0.0'}</span>
           </div>
         </div>
 
@@ -265,12 +258,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               </select>
             </div>
           )}
-          {engineVersion ? (
-            <span className="inline-flex items-center gap-2 text-xs font-mono-num uppercase tracking-wider text-[#b4bcc9] px-3 py-1.5 bg-[#181c24] border border-[#292e3a] rounded-[4px]">
-              <span className="w-2 h-2 rounded-full bg-[#24ad73]" />
-              Rust Engine Ready
-            </span>
-          ) : (
+          {!engineVersion && (
             <button type="button" onClick={loadData} className="ofm-btn">
               <RefreshCw className="w-4 h-4" />
               Reconnect Engine
@@ -345,8 +333,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                         style={
                           isSel
                             ? {
-                                background: `linear-gradient(90deg, ${c.primary_color}28 0%, #222733 42%)`,
-                                boxShadow: `inset 4px 0 0 0 ${c.primary_color}`,
+                                backgroundColor: '#1d222b',
+                                boxShadow: `inset 3px 0 0 0 ${c.primary_color}`,
                               }
                             : undefined
                         }
@@ -392,12 +380,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           <div className="ofm-panel flex-1 min-h-0 flex flex-col overflow-hidden">
             {activeClub ? (
               <>
-                {/* Club-Identity Banner Header */}
+                {/* Club Identity Header */}
                 <div
-                  className="p-5 border-b border-[#292e3a] flex items-center gap-4 shrink-0"
+                  className="p-5 bg-[#171b22] border-b border-[#232830] flex items-center gap-4 shrink-0"
                   style={{
-                    borderTop: `4px solid ${activeClub.primary_color}`,
-                    background: `linear-gradient(125deg, ${activeClub.primary_color}38 0%, #1a1e27 58%, #151820 100%)`,
+                    borderTop: `3px solid ${activeClub.primary_color}`,
                   }}
                 >
                   <ClubCrest

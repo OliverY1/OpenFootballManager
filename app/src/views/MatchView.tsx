@@ -998,9 +998,10 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
     <div className="h-full flex flex-col gap-2.5 min-h-0">
       {/* Broadcast Scorebug Bar */}
       <div
-        className="ofm-panel px-5 py-2.5 flex items-center justify-between gap-4 shrink-0"
+        className="ofm-panel px-5 py-2.5 flex items-center justify-between gap-4 shrink-0 bg-[#13161b]"
         style={{
-          background: `linear-gradient(90deg, ${hc.primary_color}28 0%, #151921 30%, #151921 70%, ${awayKitPrimary}28 100%)`,
+          borderLeft: `4px solid ${hc.primary_color}`,
+          borderRight: `4px solid ${awayKitPrimary}`,
         }}
       >
         <div className="flex items-center gap-3.5 flex-1 justify-end">
