@@ -1,0 +1,58 @@
+{
+  "id": "default_world",
+  "name": "Valoria Football Pyramid (2 Tiers + FA Cup)",
+  "version": "0.4.0",
+  "author": "Open Football Manager Contributors",
+  "description": "32-club two-tier fictional football pyramid with active promotion/relegation and the 32-club Valoria FA Cup.",
+  "start_date": "2026-08-08",
+  "competition": {
+    "id": "comp_valoria_premier",
+    "name": "Valoria Premier League",
+    "country": "Valoria",
+    "tier": 1,
+    "promotion_spots": 0,
+    "continental_spots": 4,
+    "relegation_spots": 3,
+    "tie_breakers": [
+      "GoalDifference",
+      "GoalsFor",
+      "HeadToHeadPoints",
+      "Alphabetical"
+    ],
+    "current_season": 2026
+  },
+  "competitions": [
+    {
+      "id": "comp_valoria_premier",
+      "name": "Valoria Premier League",
+      "country": "Valoria",
+      "tier": 1,
+      "promotion_spots": 0,
+      "continental_spots": 4,
+      "relegation_spots": 3,
+      "tie_breakers": [
+        "GoalDifference",
+        "GoalsFor",
+        "HeadToHeadPoints",
+        "Alphabetical"
+      ],
+      "current_season": 2026
+    },
+    {
+      "id": "comp_valoria_championship",
+      "name": "Valoria Championship",
+      "country": "Valoria",
+      "tier": 2,
+      "promotion_spots": 3,
+      "continental_spots": 0,
+      "relegation_spots": 0,
+      "tie_breakers": [
+        "GoalDifference",
+        "GoalsFor",
+        "HeadToHeadPoints",
+        "Alphabetical"
+      ],
+      "current_season": 2026
+    }
+  ]
+}

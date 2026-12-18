@@ -1,0 +1,36 @@
+{
+  "matches_simulated": 100,
+  "elapsed_seconds": 30.855,
+  "metrics": {
+    "goals_per_match": 2.76,
+    "shots_per_match": 19.92,
+    "sot_ratio_pct": 35.69277108433735,
+    "shot_conversion_pct": 13.855421686746988,
+    "pass_accuracy_pct": 73.03918255999999,
+    "corners_per_match": 7.27,
+    "fouls_per_match": 17.39,
+    "yellows_per_match": 2.22,
+    "offsides_per_match": 5.89,
+    "draw_rate_pct": 26.0,
+    "avg_end_stamina": 0.7430292211
+  },
+  "xg_per_match": 4.886704808749999,
+  "home_win_pct": 42.0,
+  "draw_pct": 26.0,
+  "away_win_pct": 32.0,
+  "tactics_experiments": {
+    "high_press_avg_def_line_x": 49.222816,
+    "low_block_avg_def_line_x": 20.057241,
+    "high_press_avg_ppda": 1.961055,
+    "low_block_avg_ppda": 3.5050163,
+    "high_press_avg_end_stamina": 0.5572042,
+    "low_block_avg_end_stamina": 0.7179092,
+    "short_pass_avg_len": 15.088593,
+    "direct_pass_avg_len": 30.993826,
+    "short_pass_acc": 74.07583,
+    "direct_pass_acc": 63.137917,
+    "strong_vs_weak_win_rate": 0.5,
+    "strong_vs_weak_gd": 0.7
+  },
+  "failures": []
+}

@@ -1,0 +1,32 @@
+# Rust build artifacts
+/target
+Cargo.lock
+
+# Desktop UI build artifacts
+app/node_modules/
+app/dist/
+
+# Godot 4 generated files
+client/.godot/
+client/*.import
+*.translation
+
+# Saves & local runtime data
+saves/
+*.db
+*.db-wal
+*.db-shm
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

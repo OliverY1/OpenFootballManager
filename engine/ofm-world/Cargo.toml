@@ -1,0 +1,15 @@
+[package]
+name = "ofm-world"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ofm-core = { path = "../ofm-core" }
+ofm-tactics = { path = "../ofm-tactics" }
+ofm-analytics = { path = "../ofm-analytics" }
+ofm-match = { path = "../ofm-match" }
+ofm-ai = { path = "../ofm-ai" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true

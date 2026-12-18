@@ -1,0 +1,11 @@
+[package]
+name = "ofm-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ofm-core = { path = "../ofm-core" }
+ofm-tactics = { path = "../ofm-tactics" }
+ofm-match = { path = "../ofm-match" }
+serde.workspace = true

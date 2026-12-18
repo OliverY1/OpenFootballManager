@@ -1,0 +1,264 @@
+use chrono::Utc;
+use ofm_world::WorldState;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+pub const SCHEMA_VERSION: &str = "1";
+
+#[derive(Debug, Error)]
+pub enum SaveError {
+    #[error("SQLite error: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("Save file corrupted or missing snapshot")]
+    Corrupted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveSlotInfo {
+    pub slot_name: String,
+    pub path: String,
+    pub user_club_name: String,
+    pub current_date: String,
+    pub current_matchday: u32,
+    pub season: u32,
+    pub updated_at: String,
+}
+
+fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+
+        CREATE TABLE IF NOT EXISTS save_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS world_snapshots (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            world_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS match_history (
+            fixture_id TEXT PRIMARY KEY,
+            matchday INTEGER NOT NULL,
+            date TEXT NOT NULL,
+            home_club_id TEXT NOT NULL,
+            away_club_id TEXT NOT NULL,
+            home_goals INTEGER NOT NULL,
+            away_goals INTEGER NOT NULL,
+            home_xg REAL NOT NULL,
+            away_xg REAL NOT NULL,
+            stats_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS transfer_ledger (
+            id TEXT PRIMARY KEY,
+            date TEXT NOT NULL,
+            player_id TEXT NOT NULL,
+            player_name TEXT NOT NULL,
+            from_club_id TEXT,
+            to_club_id TEXT NOT NULL,
+            fee INTEGER NOT NULL,
+            weekly_wage INTEGER NOT NULL,
+            is_loan INTEGER NOT NULL
+        );
+        ",
+    )
+}
+
+pub fn sanitize_slot_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    if cleaned.is_empty() {
+        "career_save".to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn save_slot_path(saves_dir: &Path, slot_name: &str) -> PathBuf {
+    saves_dir.join(format!("{}.db", sanitize_slot_name(slot_name)))
+}
+
+/// Saves a full `WorldState` into a self-contained SQLite database with indexed
+/// match_history and transfer_ledger tables for analytics & inspection.
+pub fn save_career(saves_dir: &Path, slot_name: &str, world: &WorldState) -> Result<PathBuf, SaveError> {
+    fs::create_dir_all(saves_dir)?;
+    let db_path = save_slot_path(saves_dir, slot_name);
+    let mut conn = Connection::open(&db_path)?;
+    init_schema(&conn)?;
+
+    let now = Utc::now().to_rfc3339();
+    let world_json = serde_json::to_string(world)?;
+    let club_name = world
+        .clubs
+        .get(&world.user_club_id)
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| world.user_club_id.clone());
+
+    let tx = conn.transaction()?;
+
+    let meta_pairs = [
+        ("schema_version", SCHEMA_VERSION.to_string()),
+        ("game_version", env!("CARGO_PKG_VERSION").to_string()),
+        ("slot_name", sanitize_slot_name(slot_name)),
+        ("user_club_id", world.user_club_id.clone()),
+        ("user_club_name", club_name),
+        ("current_date", world.current_date.clone()),
+        ("current_matchday", world.current_matchday.to_string()),
+        ("season", world.competition.current_season.to_string()),
+        ("seed", world.seed.to_string()),
+        ("updated_at", now.clone()),
+    ];
+    for (k, v) in &meta_pairs {
+        tx.execute(
+            "INSERT OR REPLACE INTO save_meta (key, value) VALUES (?1, ?2)",
+            params![k, v],
+        )?;
+    }
+
+    tx.execute(
+        "INSERT OR REPLACE INTO world_snapshots (id, world_json, updated_at) VALUES (1, ?1, ?2)",
+        params![world_json, now],
+    )?;
+
+    // Sync indexed match history
+    for rec in world.completed_matches.values() {
+        let stats_json = serde_json::to_string(&rec.stats)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO match_history
+             (fixture_id, matchday, date, home_club_id, away_club_id, home_goals, away_goals, home_xg, away_xg, stats_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                rec.fixture_id,
+                rec.matchday,
+                rec.date,
+                rec.home_club_id,
+                rec.away_club_id,
+                rec.home_goals,
+                rec.away_goals,
+                rec.stats.home.xg,
+                rec.stats.away.xg,
+                stats_json
+            ],
+        )?;
+    }
+
+    // Sync indexed transfer ledger
+    for tr in &world.transfers {
+        tx.execute(
+            "INSERT OR REPLACE INTO transfer_ledger
+             (id, date, player_id, player_name, from_club_id, to_club_id, fee, weekly_wage, is_loan)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                tr.id,
+                tr.date,
+                tr.player_id,
+                tr.player_name,
+                tr.from_club_id,
+                tr.to_club_id,
+                tr.fee,
+                tr.weekly_wage,
+                if tr.is_loan { 1 } else { 0 }
+            ],
+        )?;
+    }
+
+    tx.commit()?;
+    Ok(db_path)
+}
+
+pub fn load_career(saves_dir: &Path, slot_name: &str) -> Result<WorldState, SaveError> {
+    let db_path = save_slot_path(saves_dir, slot_name);
+    let conn = Connection::open(&db_path)?;
+    let world_json: String = conn
+        .query_row(
+            "SELECT world_json FROM world_snapshots WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| SaveError::Corrupted)?;
+    let world: WorldState = serde_json::from_str(&world_json)?;
+    Ok(world)
+}
+
+pub fn list_saves(saves_dir: &Path) -> Result<Vec<SaveSlotInfo>, SaveError> {
+    if !saves_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(saves_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("db") {
+            continue;
+        }
+        if let Ok(conn) = Connection::open(&path) {
+            let get_meta = |key: &str| -> String {
+                conn.query_row(
+                    "SELECT value FROM save_meta WHERE key = ?1",
+                    params![key],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap_or_default()
+            };
+            let slot_name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("save")
+                .to_string();
+            out.push(SaveSlotInfo {
+                slot_name,
+                path: path.to_string_lossy().to_string(),
+                user_club_name: get_meta("user_club_name"),
+                current_date: get_meta("current_date"),
+                current_matchday: get_meta("current_matchday").parse().unwrap_or(1),
+                season: get_meta("season").parse().unwrap_or(2026),
+                updated_at: get_meta("updated_at"),
+            });
+        }
+    }
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pack_loader::create_world_from_pack;
+    use std::path::PathBuf;
+
+    #[test]
+    fn sqlite_save_and_reload_roundtrip() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let pack_dir = manifest_dir.join("../../data/default_world");
+        let world = create_world_from_pack(&pack_dir, "club_nordhaven", 2026).unwrap();
+
+        let tmp_dir = std::env::temp_dir().join("ofm_test_saves");
+        let _ = fs::remove_dir_all(&tmp_dir);
+        save_career(&tmp_dir, "test_slot", &world).unwrap();
+
+        let saves = list_saves(&tmp_dir).unwrap();
+        assert_eq!(saves.len(), 1);
+        assert_eq!(saves[0].user_club_name, "FC Nordhaven");
+
+        let loaded = load_career(&tmp_dir, "test_slot").unwrap();
+        assert_eq!(loaded.seed, world.seed);
+        assert_eq!(loaded.clubs.len(), world.clubs.len());
+        assert_eq!(loaded.players.len(), world.players.len());
+        assert_eq!(loaded.fixtures.len(), world.fixtures.len());
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+}

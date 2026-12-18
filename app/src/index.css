@@ -1,0 +1,242 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-canvas: #0d0e11;
+  --bg-panel: #14161b;
+  --bg-elevated: #1b1e25;
+  --bg-well: #0f1115;
+  --bg-hover: #21252e;
+  --border-hairline: #262a33;
+  --border-strong: #373c48;
+  --ink-primary: #eceef2;
+  --ink-secondary: #9da4b0;
+  --ink-muted: #666e7d;
+  --club-primary: #1b4d89;
+  --club-secondary: #e8f1fa;
+  --pitch-green: #229963;
+  --pitch-green-hover: #28b073;
+  --gold-accent: #d4a238;
+  --crimson-accent: #c94648;
+  --steel-accent: #5294cf;
+  --scrollbar-thumb: #3a404d;
+  --scrollbar-track: #101216;
+  accent-color: var(--pitch-green);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
+}
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: 'Ubuntu Sans', 'Roboto', 'Liberation Sans', system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  overflow: hidden;
+}
+
+.font-display {
+  font-family: 'Nimbus Sans Narrow', 'Barlow Condensed', 'Roboto Condensed', 'Arial Narrow', sans-serif;
+  letter-spacing: 0.02em;
+}
+
+.font-mono-num {
+  font-family: 'Ubuntu Sans Mono', 'Noto Mono', 'DejaVu Sans Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Architectural flush panel — sharp 2px corners, matte graphite, 1px hairline */
+.ofm-panel,
+.fm-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-hairline);
+  border-radius: 2px;
+}
+
+.ofm-panel-head,
+.fm-card-header {
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-hairline);
+  padding: 0.5rem 0.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+}
+
+.ofm-well {
+  background: var(--bg-well);
+  border: 1px solid var(--border-hairline);
+  border-radius: 2px;
+}
+
+/* Native-grade crisp controls */
+.ofm-input,
+.ofm-select {
+  background: #0c0e11;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  color: var(--ink-primary);
+  font-size: 0.75rem;
+  padding: 0.375rem 0.55rem;
+  outline: none;
+  transition: border-color 0.12s ease;
+}
+.ofm-input:focus,
+.ofm-select:focus {
+  border-color: var(--steel-accent);
+}
+
+.ofm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  color: var(--ink-primary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.4rem 0.75rem;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.ofm-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: #4b5263;
+}
+.ofm-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.ofm-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  background: var(--pitch-green);
+  border: 1px solid #2eb877;
+  border-radius: 2px;
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.45rem 0.95rem;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.ofm-btn-primary:hover:not(:disabled) {
+  background: var(--pitch-green-hover);
+}
+.ofm-btn-primary:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.sr-only-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Dense desktop data-table zebra & sortable headers */
+table.ofm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+table.ofm-table thead th {
+  background: #171a20;
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--ink-muted);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+table.ofm-table tbody tr {
+  border-bottom: 1px solid #1e222a;
+}
+table.ofm-table tbody tr:nth-child(even) {
+  background: rgba(255, 255, 255, 0.014);
+}
+table.ofm-table tbody tr:hover {
+  background: #1f232c;
+}
+
+th.sortable-th {
+  padding: 0;
+}
+th.sortable-th > button {
+  width: 100%;
+  min-height: 30px;
+  padding: 0.4rem 0.55rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-weight: 700;
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+th.sortable-th > button:hover {
+  color: var(--ink-primary);
+  background-color: rgba(255, 255, 255, 0.04);
+}
+th.sortable-th[aria-sort] > button {
+  color: var(--ink-primary);
+}
+th.sortable-th > button::after {
+  content: '⇅';
+  opacity: 0.3;
+  font-size: 0.65rem;
+}
+th.sortable-th[aria-sort='ascending'] > button::after {
+  content: '▲';
+  opacity: 1;
+  color: var(--gold-accent);
+}
+th.sortable-th[aria-sort='descending'] > button::after {
+  content: '▼';
+  opacity: 1;
+  color: var(--gold-accent);
+}
