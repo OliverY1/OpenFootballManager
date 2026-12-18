@@ -5,6 +5,12 @@ All notable changes to Open Football Manager are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **macOS Desktop App (`.dmg`)**: Ad-hoc signed installers for Apple Silicon (`arm64`) and Intel (`x64`), requiring macOS 11+. They bundle a universal `ofm-bridge` engine binary and the default world data. Build locally with `scripts/package_mac.sh` (`npm run dist:mac`).
+- **macOS Release Workflow (`.github/workflows/release-macos.yml`)**: Builds the `.dmg` installers on GitHub Actions, smoke-tests the bundled engine, and attaches them to the GitHub Release on `v*` tag pushes or on manual dispatch for an existing tag.
+
 ## [1.0.0] - 2026-12-18
 
 ### Added

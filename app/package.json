@@ -13,7 +13,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "desktop": "vite build && electron .",
-    "dist:linux": "npm run build && electron-builder --linux AppImage"
+    "dist:linux": "npm run build && electron-builder --linux AppImage",
+    "dist:mac": "npm run build && electron-builder --mac"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",
@@ -34,7 +35,6 @@
   "build": {
     "appId": "org.openfootballmanager.app",
     "productName": "Open Football Manager",
-    "artifactName": "Open-Football-Manager-${version}-linux-${arch}.${ext}",
     "directories": {
       "output": "release"
     },
@@ -44,17 +44,8 @@
       "package.json",
       "!node_modules/**/*"
     ],
-    "extraResources": [
-      {
-        "from": "../target/release/ofm-bridge",
-        "to": "bin/ofm-bridge"
-      },
-      {
-        "from": "../data",
-        "to": "data"
-      }
-    ],
     "linux": {
+      "artifactName": "Open-Football-Manager-${version}-linux-${arch}.${ext}",
       "target": [
         {
           "target": "AppImage",
@@ -73,7 +64,47 @@
           "Comment": "Open-Source Deterministic Football Management Simulation",
           "Categories": "Game;Simulation;SportsGame;"
         }
-      }
+      },
+      "extraResources": [
+        {
+          "from": "../target/release/ofm-bridge",
+          "to": "bin/ofm-bridge"
+        },
+        {
+          "from": "../data",
+          "to": "data"
+        }
+      ]
+    },
+    "mac": {
+      "artifactName": "Open-Football-Manager-${version}-mac-${arch}.${ext}",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "icon": "public/logo.png",
+      "category": "public.app-category.sports-games",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "notarize": false,
+      "extraResources": [
+        {
+          "from": "../target/universal-apple-darwin/release/ofm-bridge",
+          "to": "bin/ofm-bridge"
+        },
+        {
+          "from": "../data",
+          "to": "data"
+        }
+      ]
+    },
+    "dmg": {
+      "title": "Open Football Manager ${version}"
     }
   }
 }

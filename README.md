@@ -65,9 +65,30 @@ SQLite is bundled directly into the Rust binary via `rusqlite` — no system SQL
 
 ## Quick Start
 
-### Option A: Download Standalone Linux App (`.AppImage`)
+### Option A: Download the Desktop App
 
-Download `Open-Football-Manager-1.0.0-linux-x86_64.AppImage` from the [GitHub Releases](https://github.com/OliverY1/OpenFootballManager/releases/tag/v1.0.0) page (bundles the Rust simulation engine, world data, and desktop client in a single file — no Rust or Node.js required):
+Prebuilt apps are on the [GitHub Releases](https://github.com/OliverY1/OpenFootballManager/releases/latest) page. Each one bundles the Rust simulation engine, world data, and desktop client, so you don't need Rust or Node.js.
+
+#### macOS (`.dmg`)
+
+Download the installer for your Mac:
+- **Apple Silicon (M1 and later)**: `Open-Football-Manager-1.0.0-mac-arm64.dmg`
+- **Intel**: `Open-Football-Manager-1.0.0-mac-x64.dmg`
+
+Open the `.dmg` and drag **Open Football Manager** into **Applications**. Requires macOS 11 Big Sur or later.
+
+The app is ad-hoc signed but not notarized by Apple, so the first launch is blocked. To allow it, open **System Settings → Privacy & Security** and click **Open Anyway** next to the Open Football Manager message. Or run this once in Terminal:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Open Football Manager.app"
+```
+
+Saves and preferences are stored in `~/Library/Application Support/Open Football Manager/saves/` (or your chosen Google Drive folder).
+
+#### Linux (`.AppImage`)
+
+
+Download `Open-Football-Manager-1.0.0-linux-x86_64.AppImage`, then run:
 
 ```bash
 chmod +x Open-Football-Manager-1.0.0-linux-x86_64.AppImage
@@ -92,11 +113,14 @@ cd app && npm install && npm run build && cd ..
 ./scripts/run_game.sh
 ```
 
-Or build your own standalone Linux `.AppImage`:
+Or build your own standalone app:
 
 ```bash
-./scripts/package_linux.sh
+./scripts/package_linux.sh   # Linux .AppImage (run on Linux)
+./scripts/package_mac.sh     # macOS arm64 + x64 .dmg (run on macOS; needs rustup)
 ```
+
+Pushing a `v*` tag also builds the macOS `.dmg` files on GitHub Actions ([`release-macos.yml`](.github/workflows/release-macos.yml)) and attaches them to the release.
 
 The Electron desktop app automatically spawns and supervises the compiled Rust `ofm-bridge` engine on `127.0.0.1:47890` (override with `OFM_BRIDGE_PORT=<port>`).
 

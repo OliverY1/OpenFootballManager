@@ -24,4 +24,4 @@ Open Football Manager pairs a deterministic, scientifically calibrated **9-crate
 - Multi-nation continental club competitions and international windows.
 - Pre-game graphical JSON data pack editor and custom crest/facepack asset loader.
 - Optional offline-safe local LLM narrative layer grounded strictly in SQLite career facts.
-- Cross-platform packaged desktop installers (AppImage, `.dmg`, `.exe` via Electron Builder).
+- Cross-platform packaged desktop installers (AppImage and `.dmg` shipped; Windows `.exe` via Electron Builder still to do).
