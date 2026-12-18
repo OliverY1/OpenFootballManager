@@ -266,7 +266,8 @@ impl MatchPlayer {
         } else {
             // Mild aerobic recovery while standing/walking
             let rec = (0.000032 + stam_attr * 0.000036) * dt;
-            self.stamina = (self.stamina + rec).min(0.95);
+            // Recovery tops out at 95%, but never pulls a fresher player down to it (M13)
+            self.stamina = self.stamina.max((self.stamina + rec).min(0.95));
         }
     }
 

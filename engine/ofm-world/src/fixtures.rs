@@ -19,6 +19,7 @@ const BYE_SLOT: &str = "__OFM_BYE__";
 /// Uses a canonical Berger table so home/away venues properly alternate (no club ever plays
 /// more than 2 consecutive home or away fixtures across the full season) and supports odd
 /// club counts by assigning a bye slot each round.
+/// The second half mirrors the first with its rounds rotated by one; see below.
 pub fn generate_double_round_robin_with_prefix(
     competition_id: &str,
     id_prefix: &str,
@@ -91,11 +92,18 @@ pub fn generate_double_round_robin_with_prefix(
         }
     }
 
-    // Second half of season (mirrored home/away venues)
+    // Second half of season: mirrored home/away venues, with the rounds rotated by one
+    // (first-leg round 2 opens the second half and round 1 closes it). A straight mirror
+    // puts three home or away games in a row around the halfway point for clubs whose
+    // first-leg venues start and end differently; the rotation avoids that for every size.
     let first_leg_count = fixtures.len();
-    for idx in 0..first_leg_count {
+    let m = first_leg_rounds as u32;
+    let mut second_leg_order: Vec<usize> = (0..first_leg_count).collect();
+    let second_leg_slot = |first_leg_md: u32| (first_leg_md + m - 2) % m;
+    second_leg_order.sort_by_key(|&i| (second_leg_slot(fixtures[i].matchday), i));
+    for idx in second_leg_order {
         let orig = fixtures[idx].clone();
-        let matchday = orig.matchday + first_leg_rounds as u32;
+        let matchday = m + 1 + second_leg_slot(orig.matchday);
         let date = start_date + Duration::days(((matchday - 1) as i64) * 7);
         fixtures.push(Fixture {
             id: format!("{}_{:04}", id_prefix, fx_counter),

@@ -156,7 +156,7 @@ pub fn choose_ball_carrier_action(
         } else {
             finishing
         };
-        let min_viable_xg = if dist_to_goal > 18.5 { 0.042 } else { 0.040 };
+        let min_viable_xg = 0.055;
         if xg >= min_viable_xg && angle > 0.18 {
             best_shoot_score = 2.38
                 + xg * 5.2
@@ -401,6 +401,26 @@ fn choose_gk_distribution(
     }
 }
 
+/// Teammates of `kicker_idx` standing in an offside position at the instant the ball is played:
+/// in the opponents' half, beyond both the ball and the second-last defender.
+pub fn offside_positioned_teammates(kicker_idx: usize, players: &[MatchPlayer], second_half: bool) -> Vec<usize> {
+    let team = players[kicker_idx].team;
+    let offside_line = offside_line_rel_x(players, team, second_half);
+    let ball_rel_x = world_to_rel_x(players[kicker_idx].pos.x, team, second_half);
+    let threshold = offside_line.max(ball_rel_x).max(52.5);
+    players
+        .iter()
+        .filter(|m| {
+            m.team == team
+                && m.index != kicker_idx
+                && m.is_on_pitch
+                && !m.sent_off
+                && world_to_rel_x(m.pos.x, team, second_half) > threshold + 0.15
+        })
+        .map(|m| m.index)
+        .collect()
+}
+
 /// Executes a kick for a pass, through ball, or cross and sets ball flight state + offside flags.
 #[allow(clippy::too_many_arguments)]
 pub fn execute_pass(
@@ -426,20 +446,7 @@ pub fn execute_pass(
     // Record teammates who are in an offside position at the exact instant of release!
     // (No offside on throw-ins, corners, or goal kicks — handled by caller setting is_set_piece appropriately)
     let offside_flagged = if !is_set_piece {
-        let offside_line = offside_line_rel_x(players, team, second_half);
-        let ball_rel_x = world_to_rel_x(kicker_pos.x, team, second_half);
-        let threshold = offside_line.max(ball_rel_x).max(52.5);
-        players
-            .iter()
-            .filter(|m| {
-                m.team == team
-                    && m.index != kicker_idx
-                    && m.is_on_pitch
-                    && !m.sent_off
-                    && world_to_rel_x(m.pos.x, team, second_half) > threshold + 0.15
-            })
-            .map(|m| m.index)
-            .collect()
+        offside_positioned_teammates(kicker_idx, players, second_half)
     } else {
         Vec::new()
     };
@@ -681,7 +688,12 @@ pub fn execute_shot(
         shot_is_header: matches!(shot_type, ShotType::Header),
         shot_is_penalty: matches!(shot_type, ShotType::Penalty),
         assist_player_id: assist_player_id.clone(),
-        offside_flagged_receivers: Vec::new(),
+        // M9: who was offside when the shot was struck, in case it rebounds to them
+        offside_flagged_receivers: if matches!(shot_type, ShotType::Penalty) {
+            Vec::new()
+        } else {
+            offside_positioned_teammates(shooter_idx, players, second_half)
+        },
     });
 
     players[shooter_idx].facing = dir.angle();

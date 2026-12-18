@@ -50,6 +50,61 @@ struct MatchSummaryRow {
     away_def_line_x: f32,
     home_avg_end_stamina: f32,
     away_avg_end_stamina: f32,
+    home_detail: TeamDetailStats,
+    away_detail: TeamDetailStats,
+    home_possession_pct: f32,
+    away_possession_pct: f32,
+}
+
+/// Per-team event counts that the calibration targets and invariant checks need.
+#[derive(Serialize, Clone, Default)]
+struct TeamDetailStats {
+    passes_attempted: u32,
+    interceptions: u32,
+    clearances: u32,
+    recoveries: u32,
+    dribbles_attempted: u32,
+    dribbles_won: u32,
+    tackles_attempted: u32,
+    saves: u32,
+    blocks: u32,
+}
+
+impl TeamDetailStats {
+    fn from_stats(t: &ofm_analytics::TeamMatchStats) -> Self {
+        Self {
+            passes_attempted: t.passes_attempted,
+            interceptions: t.interceptions,
+            clearances: t.clearances,
+            recoveries: t.recoveries,
+            dribbles_attempted: t.dribbles_attempted,
+            dribbles_won: t.dribbles_won,
+            tackles_attempted: t.tackles_attempted,
+            saves: t.saves,
+            blocks: t.blocks,
+        }
+    }
+}
+
+/// Averages per team per match, plus counts of matches that break a statistical invariant.
+#[derive(Serialize)]
+struct DetailSummary {
+    passes_per_team: f32,
+    interceptions_per_team: f32,
+    clearances_per_team: f32,
+    recoveries_per_team: f32,
+    dribbles_per_team: f32,
+    dribble_success_pct: f32,
+    tackles_per_team: f32,
+    saves_per_team: f32,
+    blocks_per_team: f32,
+    /// Team performances where saves exceed the opponent's shots on target.
+    violations_saves_gt_opp_sot: usize,
+    /// Team performances where goals exceed shots on target (possible only with own goals).
+    violations_goals_gt_sot: usize,
+    violations_dribbles_won_gt_attempted: usize,
+    /// Matches whose possession does not add up to 100% (±0.5).
+    violations_possession_sum: usize,
 }
 
 #[derive(Serialize)]
@@ -105,6 +160,7 @@ struct MonteCarloSummary {
     underdog_draw_pct: f32,
     top_scorelines: Vec<ScorelineEntry>,
     formation_fairness: Vec<FormationFairnessRow>,
+    detail: DetailSummary,
 }
 
 #[derive(Serialize)]
@@ -137,6 +193,16 @@ struct SoakSeasonSnapshot {
     avg_club_balance: i64,
     clubs_in_negative_balance: usize,
     transfers_completed_cumulative: usize,
+    total_club_balance: i64,
+    clubs_over_wage_budget: usize,
+    free_agents: usize,
+    transfers_this_season: usize,
+    transfer_fees_this_season: i64,
+    total_weekly_wage_bill: i64,
+    champion_points: u32,
+    last_place_points: u32,
+    /// Contracted wages of club players divided by their market wage (1.0 = paid at market rate).
+    wage_to_market_ratio: f32,
 }
 
 #[derive(Serialize)]
@@ -352,6 +418,10 @@ fn run_benchmark(matches_n: usize, pack_path: &Path, base_seed: u64, summary_onl
                                 / h_stams.len().max(1) as f32,
                             away_avg_end_stamina: a_stams.iter().sum::<f32>()
                                 / a_stams.len().max(1) as f32,
+                            home_detail: TeamDetailStats::from_stats(&res.stats.home),
+                            away_detail: TeamDetailStats::from_stats(&res.stats.away),
+                            home_possession_pct: res.stats.home.possession_pct,
+                            away_possession_pct: res.stats.away.possession_pct,
                         },
                     ));
 
@@ -530,8 +600,56 @@ fn run_benchmark(matches_n: usize, pack_path: &Path, base_seed: u64, summary_onl
         },
         top_scorelines,
         formation_fairness,
+        detail: summarize_detail(&rows),
     };
     println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+}
+
+fn summarize_detail(rows: &[MatchSummaryRow]) -> DetailSummary {
+    let teams = (rows.len() * 2).max(1) as f32;
+    let sum = |f: &dyn Fn(&TeamDetailStats) -> u32| -> f32 {
+        rows.iter().map(|r| (f(&r.home_detail) + f(&r.away_detail)) as f32).sum::<f32>()
+    };
+    let dribbles = sum(&|d| d.dribbles_attempted);
+    let mut v_saves = 0;
+    let mut v_goals = 0;
+    let mut v_dribbles = 0;
+    let mut v_poss = 0;
+    for r in rows {
+        let sides = [
+            (&r.home_detail, r.home_goals as u32, r.home_sot, r.away_sot),
+            (&r.away_detail, r.away_goals as u32, r.away_sot, r.home_sot),
+        ];
+        for (d, goals, sot, opp_sot) in sides {
+            if d.saves > opp_sot {
+                v_saves += 1;
+            }
+            if goals > sot {
+                v_goals += 1;
+            }
+            if d.dribbles_won > d.dribbles_attempted {
+                v_dribbles += 1;
+            }
+        }
+        if (r.home_possession_pct + r.away_possession_pct - 100.0).abs() > 0.5 {
+            v_poss += 1;
+        }
+    }
+    DetailSummary {
+        passes_per_team: sum(&|d| d.passes_attempted) / teams,
+        interceptions_per_team: sum(&|d| d.interceptions) / teams,
+        clearances_per_team: sum(&|d| d.clearances) / teams,
+        recoveries_per_team: sum(&|d| d.recoveries) / teams,
+        dribbles_per_team: dribbles / teams,
+        dribble_success_pct: sum(&|d| d.dribbles_won) / dribbles.max(1.0) * 100.0,
+        tackles_per_team: sum(&|d| d.tackles_attempted) / teams,
+        saves_per_team: sum(&|d| d.saves) / teams,
+        blocks_per_team: sum(&|d| d.blocks) / teams,
+        violations_saves_gt_opp_sot: v_saves,
+        violations_goals_gt_sot: v_goals,
+        violations_dribbles_won_gt_attempted: v_dribbles,
+        violations_possession_sum: v_poss,
+    }
 }
 
 fn run_soak(seasons_n: u32, pack_path: &Path, base_seed: u64) {
@@ -542,11 +660,16 @@ fn run_soak(seasons_n: u32, pack_path: &Path, base_seed: u64) {
         .expect("Failed to create career world");
 
     let mut snapshots = Vec::new();
+    let mut transfers_seen = 0usize;
     for s_idx in 0..seasons_n {
         let season_num = world.competition.current_season;
         eprintln!("[ofm-cli] Soak testing Season {} ({}/{})...", season_num, s_idx + 1, seasons_n);
+        world.simulate_rest_of_season();
+        let top_table = world.league_table();
+        let champion_points = top_table.first().map(|r| r.points).unwrap_or(0);
+        let last_place_points = top_table.last().map(|r| r.points).unwrap_or(0);
         let summary = world
-            .simulate_entire_season_and_advance()
+            .advance_to_next_season()
             .expect("Season simulation & rollover failed during soak test");
 
         let year = world.current_year();
@@ -575,6 +698,18 @@ fn run_soak(seasons_n: u32, pack_path: &Path, base_seed: u64) {
             .filter(|c| c.finances.balance < 0)
             .count();
 
+        let new_transfers = &world.transfers[transfers_seen.min(world.transfers.len())..];
+        let transfers_this_season = new_transfers.len();
+        let transfer_fees_this_season: i64 = new_transfers.iter().map(|t| t.fee).sum();
+        transfers_seen = world.transfers.len();
+        let club_ids: Vec<String> = world.clubs.keys().cloned().collect();
+        let clubs_over_wage_budget = club_ids
+            .iter()
+            .filter(|cid| {
+                world.club_weekly_wage_bill(cid) > world.clubs[cid.as_str()].finances.wage_budget_weekly
+            })
+            .count();
+
         snapshots.push(SoakSeasonSnapshot {
             season: summary.season,
             tier1_champion: summary.tier1_champion,
@@ -588,7 +723,41 @@ fn run_soak(seasons_n: u32, pack_path: &Path, base_seed: u64) {
             avg_club_balance: avg_bal,
             clubs_in_negative_balance: neg_clubs,
             transfers_completed_cumulative: world.transfers.len(),
+            total_club_balance: world.clubs.values().map(|c| c.finances.balance).sum(),
+            clubs_over_wage_budget,
+            free_agents: world.players.values().filter(|p| p.club_id.is_none()).count(),
+            transfers_this_season,
+            transfer_fees_this_season,
+            total_weekly_wage_bill: club_ids.iter().map(|c| world.club_weekly_wage_bill(c)).sum(),
+            champion_points,
+            last_place_points,
+            wage_to_market_ratio: {
+                let (paid, market) = world
+                    .players
+                    .values()
+                    .filter(|p| p.club_id.is_some())
+                    .fold((0i64, 0i64), |(a, b), p| (a + p.contract.weekly_wage, b + p.market_wage(year)));
+                paid as f32 / market.max(1) as f32
+            },
         });
+    }
+
+    if std::env::var("OFM_SOAK_DEBUG").is_ok() {
+        let comps = world.all_competitions();
+        for c in world.clubs.values() {
+            let tier = comps.iter().find(|x| x.id == c.league_id).map(|x| x.tier).unwrap_or(0);
+            let squad = world.club_squad(&c.id);
+            let top = squad.iter().map(|p| p.current_ability()).max().unwrap_or(0);
+            eprintln!("DBG {} t{} rep {} bal {:.1}M wage {:.2}M/wk wb {:.2}M rev {:.1}M fac {}/{} n {} top {}",
+                c.id, tier, c.reputation, c.finances.balance as f64/1e6,
+                world.club_weekly_wage_bill(&c.id) as f64/1e6, c.finances.wage_budget_weekly as f64/1e6,
+                (c.finances.broadcast_revenue + c.finances.commercial_revenue + c.finances.season_ticket_revenue) as f64/1e6,
+                c.training_facilities, c.youth_facilities, squad.len(), top);
+        }
+        let mut cas: Vec<u8> = world.players.values().map(|p| p.current_ability()).collect();
+        cas.sort_unstable();
+        let q = |f: f64| cas[((cas.len() - 1) as f64 * f) as usize];
+        eprintln!("DBG CA p50 {} p90 {} p99 {} max {}", q(0.5), q(0.9), q(0.99), q(1.0));
     }
 
     // Verify fast SQLite persistence round-trip (< 500ms gate)

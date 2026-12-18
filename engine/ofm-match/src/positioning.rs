@@ -117,6 +117,16 @@ pub struct TeamMovementPlan {
     pub primary_presser: Option<usize>,
     pub secondary_presser: Option<usize>,
     pub loose_ball_chaser: Option<usize>,
+    /// Where the chaser should run; the ball itself when `None`.
+    pub chase_target: Option<Vec2>,
+}
+
+/// A pass in flight: who kicked it, who it is meant for, and where that player should meet it.
+pub struct PassRun {
+    pub team: TeamSide,
+    pub kicker: usize,
+    pub receiver: Option<usize>,
+    pub meet_point: Vec2,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -129,14 +139,31 @@ pub fn build_team_movement_plan(
     opp_instructions: &OppositionInstructions,
     talk_press_delta: f32,
     second_half: bool,
+    pass_run: Option<&PassRun>,
 ) -> TeamMovementPlan {
     let ball_rel_x = world_to_rel_x(ball_pos.x, team, second_half);
 
     // Loose ball: assign single closest outfield player (or GK if inside box & closest)
     if ball_owner.is_none() {
+        // Our own pass in flight: the intended receiver runs to meet it, and the passer never
+        // chases his own pass (he used to, being closest to the ball at the moment of the kick).
+        let own_pass = pass_run.filter(|r| r.team == team);
+        if let Some(run) = own_pass {
+            if let Some(r) = run.receiver.filter(|&r| players[r].is_on_pitch && !players[r].sent_off) {
+                return TeamMovementPlan {
+                    primary_presser: None,
+                    secondary_presser: None,
+                    loose_ball_chaser: Some(r),
+                    chase_target: Some(run.meet_point),
+                };
+            }
+        }
         let mut best: Option<(usize, f32)> = None;
         for p in players {
             if p.team != team || !p.is_on_pitch || p.sent_off {
+                continue;
+            }
+            if own_pass.is_some_and(|r| r.kicker == p.index) {
                 continue;
             }
             let d = p.pos.distance(ball_pos);
@@ -154,6 +181,7 @@ pub fn build_team_movement_plan(
             primary_presser: None,
             secondary_presser: None,
             loose_ball_chaser: best.map(|(i, _)| i),
+            chase_target: None,
         };
     }
 
@@ -164,6 +192,7 @@ pub fn build_team_movement_plan(
             primary_presser: None,
             secondary_presser: None,
             loose_ball_chaser: None,
+            chase_target: None,
         };
     }
 
@@ -186,6 +215,7 @@ pub fn build_team_movement_plan(
             primary_presser: None,
             secondary_presser: None,
             loose_ball_chaser: None,
+            chase_target: None,
         };
     }
 
@@ -226,6 +256,7 @@ pub fn build_team_movement_plan(
         primary_presser: primary,
         secondary_presser: secondary,
         loose_ball_chaser: None,
+        chase_target: None,
     }
 }
 
@@ -253,7 +284,8 @@ pub fn compute_off_ball_target(
 
     // 2. Loose ball chaser
     if plan.loose_ball_chaser == Some(p.index) {
-        return (ball_pos.clamp_to_pitch(1.0), 1.0, PlayerActionState::ChasingBall);
+        let target = plan.chase_target.unwrap_or(ball_pos);
+        return (target.clamp_to_pitch(1.0), 1.0, PlayerActionState::ChasingBall);
     }
 
     // 3. Coordinated Pressing (Out of possession)
@@ -262,8 +294,21 @@ pub fn compute_off_ball_target(
             // Approach goal-side of ball carrier; optionally shepherd wide onto weaker foot!
             let own_goal = Vec2::new(defending_goal_x(team, second_half), HALF_WIDTH);
             let to_goal = (own_goal - ball_pos).normalized();
-            let lateral_shepherd = if opp_instructions.show_onto_weaker_foot && (ball_pos.y - HALF_WIDTH).abs() > 10.0 {
-                Vec2::new(0.0, (HALF_WIDTH - ball_pos.y).signum() * 1.1)
+            // M13: stand on the side of the carrier's stronger foot so he has to go onto his
+            // weaker one. A two-footed carrier (or an unknown one) is shown down the line.
+            let lateral_shepherd = if opp_instructions.show_onto_weaker_foot {
+                let carrier_foot = ball_owner.map(|i| players[i].player.preferred_foot);
+                // Unit vector to the carrier's left, as he faces the goal he is attacking
+                let attack_sign = (own_goal.x - HALF_LENGTH).signum();
+                let carrier_left = Vec2::new(0.0, attack_sign);
+                match carrier_foot {
+                    Some(ofm_core::PreferredFoot::Right) => carrier_left * -1.1,
+                    Some(ofm_core::PreferredFoot::Left) => carrier_left * 1.1,
+                    _ if (ball_pos.y - HALF_WIDTH).abs() > 10.0 => {
+                        Vec2::new(0.0, (HALF_WIDTH - ball_pos.y).signum() * 1.1)
+                    }
+                    _ => Vec2::ZERO,
+                }
             } else {
                 Vec2::ZERO
             };

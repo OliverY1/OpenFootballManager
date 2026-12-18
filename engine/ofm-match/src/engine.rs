@@ -5,14 +5,15 @@ use crate::decisions::{
 };
 use crate::player_agent::{MatchPlayer, PlayerActionState};
 use crate::positioning::{
-    attack_direction, attacking_goal_x, average_defensive_line_rel_x, build_team_movement_plan,
+    attack_direction, attacking_goal_x, average_defensive_line_rel_x, build_team_movement_plan, PassRun,
     compute_off_ball_target, defending_goal_x, rel_to_world_x, rel_to_world_y, world_to_rel_x,
 };
 use ofm_analytics::{
     aggregate_match_stats, MatchStatsReport, MatchTelemetry, PlayerParticipantMeta,
 };
 use ofm_core::{
-    is_in_penalty_area, DeterministicRng, MatchEvent, MatchEventKind, Player, ShotType, TeamSide,
+    is_in_penalty_area, DeterministicRng, MatchEvent, MatchEventKind, Player, ShotContext, ShotType,
+    TeamSide,
     Vec2, Vec3, GOAL_HEIGHT, GOAL_Y_MAX, GOAL_Y_MIN, HALF_LENGTH, HALF_WIDTH, PENALTY_SPOT_DIST,
     PITCH_LENGTH, PITCH_WIDTH,
 };
@@ -24,6 +25,12 @@ pub const TICKS_PER_MINUTE: u32 = 150; // 15 real-life seconds at 1x normal spee
 pub const HALF_DURATION_TICKS: u32 = 45 * TICKS_PER_MINUTE; // 6,750 ticks (11.25 real min at 1x)
 pub const ET_HALF_DURATION_TICKS: u32 = 15 * TICKS_PER_MINUTE; // 2,250 ticks (3.75 real min at 1x)
 pub const MAX_SUBS_PER_TEAM: u8 = 5;
+/// Base chance that an opponent in a moving pass's lane cuts it out (calibrated, M4).
+const INTERCEPT_BASE: f32 = 0.15;
+/// Share of the home advantage bonus that also lifts the home team's matchday form (M16).
+const HOME_FORM_SHARE: f32 = 0.35;
+/// Spread of each team's day-to-day form. Wider means more upsets (M17).
+const TEAM_FORM_STD: f32 = 0.045;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MatchPhase {
@@ -171,6 +178,12 @@ pub struct MatchEngine {
     pub away_transition_timer: f32,
     pub last_pass_kicker_by_team: [Option<(String, u32)>; 2], // (player_id, tick) for assist attribution
     pub flight_age_ticks: u32,
+    /// M9: after a save, block or woodwork, the shooting team and who was offside when the shot
+    /// was struck. Cleared as soon as anyone has the ball again or play restarts.
+    rebound_offside: Option<(TeamSide, Vec<usize>)>,
+    /// M10: the keeper currently holding the ball in his hands (only possible inside his own box
+    /// and not from a teammate's back-pass). A keeper with the ball at his feet can be tackled.
+    gk_in_hands: Option<usize>,
     pub home_advantage_bonus: f32,
     /// Team-level matchday sharpness/grit variance (captures underdog grit, favorite complacency & day-to-day form).
     pub home_matchday_form: f32,
@@ -198,8 +211,8 @@ impl MatchEngine {
             away.tactics = TeamTactics::from_formation(&away.tactics.formation_name);
         }
 
-        let (home_starters, home_bench) = resolve_lineup(&home.tactics, &home.squad);
-        let (away_starters, away_bench) = resolve_lineup(&away.tactics, &away.squad);
+        let (home_starters, home_bench) = resolve_lineup(&home.tactics, &home.squad, &home.club_id);
+        let (away_starters, away_bench) = resolve_lineup(&away.tactics, &away.squad, &away.club_id);
 
         for (slot_idx, (slot, player)) in home.tactics.slots.iter().zip(home_starters).enumerate() {
             let init_x = rel_to_world_x((slot.base_x * HALF_LENGTH * 0.92).min(HALF_LENGTH - 2.0), TeamSide::Home, false);
@@ -280,8 +293,8 @@ impl MatchEngine {
             p.matchday_form = form;
         }
 
-        let mut home_matchday_form = rng.normal_clamped(0.0, 0.032, -0.065, 0.065);
-        let mut away_matchday_form = rng.normal_clamped(0.0, 0.032, -0.065, 0.065);
+        let mut home_matchday_form = rng.normal_clamped(0.0, TEAM_FORM_STD, -0.09, 0.09);
+        let mut away_matchday_form = rng.normal_clamped(0.0, TEAM_FORM_STD, -0.09, 0.09);
         let mut pre_match_story: Option<String> = None;
 
         if let Some(udog) = underdog_side {
@@ -349,7 +362,9 @@ impl MatchEngine {
             away_transition_timer: 0.0,
             last_pass_kicker_by_team: [None, None],
             flight_age_ticks: 0,
-            home_advantage_bonus: 0.088, // Evidence-based home advantage (~44-48% home win rate)
+            rebound_offside: None,
+            gk_in_hands: None,
+            home_advantage_bonus: 0.10, // Evidence-based home advantage (~44-48% home win rate)
             home_matchday_form,
             away_matchday_form,
             conditions,
@@ -400,7 +415,7 @@ impl MatchEngine {
 
     /// Sets neutral venue mode (e.g. Cup Final), removing home-crowd advantage completely.
     pub fn set_neutral_venue(&mut self, neutral: bool) {
-        self.home_advantage_bonus = if neutral { 0.0 } else { 0.088 };
+        self.home_advantage_bonus = if neutral { 0.0 } else { 0.10 };
     }
 
     #[inline]
@@ -423,6 +438,11 @@ impl MatchEngine {
         self.phase == MatchPhase::FullTime
     }
 
+    /// The tactics a team is currently playing with (after any live changes and substitutions).
+    pub fn team_tactics(&self, team: TeamSide) -> &TeamTactics {
+        self.tactics_for(team)
+    }
+
     fn tactics_for(&self, team: TeamSide) -> &TeamTactics {
         match team {
             TeamSide::Home => &self.home_tactics,
@@ -432,7 +452,8 @@ impl MatchEngine {
 
     fn team_form_for(&self, team: TeamSide) -> f32 {
         match team {
-            TeamSide::Home => self.home_matchday_form,
+            // M16: the home crowd lifts the home side's blocks, saves and duels a little
+            TeamSide::Home => self.home_matchday_form + self.home_advantage_bonus * HOME_FORM_SHARE,
             TeamSide::Away => self.away_matchday_form,
         }
     }
@@ -459,19 +480,54 @@ impl MatchEngine {
     }
 
     /// Apply tactical updates live during a match (roles, asymmetric formation anchors, instructions).
-    pub fn apply_tactics(&mut self, team: TeamSide, new_tactics: TeamTactics) {
-        let range = match team {
-            TeamSide::Home => 0..11,
-            TeamSide::Away => 11..22,
+    /// Applies a tactics change during the match (M11). Each player on the pitch takes the slot
+    /// that names him, so moving players between positions works. A player the new tactics
+    /// don't name (a substitute the client doesn't know about yet) keeps his current slot. The
+    /// stored tactics are then rewritten to name who is really in each slot, so a change sent
+    /// from an out-of-date lineup can't undo a substitution.
+    pub fn apply_tactics(&mut self, team: TeamSide, mut new_tactics: TeamTactics) {
+        let base = match team {
+            TeamSide::Home => 0,
+            TeamSide::Away => 11,
         };
-        for (slot_i, p_idx) in range.enumerate() {
-            if let Some(slot) = new_tactics.slots.get(slot_i) {
-                self.players[p_idx].role = slot.role;
-                self.players[p_idx].base_x = slot.base_x;
-                self.players[p_idx].base_y = slot.base_y;
-                self.players[p_idx].oop_base_x = slot.effective_oop_x();
-                self.players[p_idx].oop_base_y = slot.effective_oop_y();
+        let n_slots = new_tactics.slots.len();
+        let mut used = vec![false; n_slots];
+        let mut assignment: Vec<Option<usize>> = vec![None; 11];
+        // First pass: players named in the new tactics
+        for (i, a) in assignment.iter_mut().enumerate() {
+            let pid = &self.players[base + i].player.id;
+            if let Some(si) = new_tactics
+                .slots
+                .iter()
+                .position(|sl| sl.player_id.as_deref() == Some(pid.as_str()))
+            {
+                if !used[si] {
+                    used[si] = true;
+                    *a = Some(si);
+                }
             }
+        }
+        // Second pass: everyone else keeps his current slot index if free, else the first free one
+        for (i, a) in assignment.iter_mut().enumerate() {
+            if a.is_none() {
+                let si = if i < n_slots && !used[i] { Some(i) } else { used.iter().position(|u| !u) };
+                if let Some(si) = si {
+                    used[si] = true;
+                    *a = Some(si);
+                }
+            }
+        }
+        for (i, a) in assignment.iter().enumerate() {
+            let Some(si) = *a else { continue };
+            let p_idx = base + i;
+            let slot = &mut new_tactics.slots[si];
+            slot.player_id = Some(self.players[p_idx].player.id.clone());
+            self.players[p_idx].slot_index = si;
+            self.players[p_idx].role = slot.role;
+            self.players[p_idx].base_x = slot.base_x;
+            self.players[p_idx].base_y = slot.base_y;
+            self.players[p_idx].oop_base_x = slot.effective_oop_x();
+            self.players[p_idx].oop_base_y = slot.effective_oop_y();
         }
         match team {
             TeamSide::Home => self.home_tactics = new_tactics,
@@ -569,9 +625,9 @@ impl MatchEngine {
 
         // Add 30 match-seconds (75 ticks at 150 ticks/min) of stoppage time per substitution (capped)
         if self.half == 1 {
-            self.stoppage_ticks_half1 = (self.stoppage_ticks_half1 + 75).min(6 * TICKS_PER_MINUTE);
+            self.stoppage_ticks_half1 = (self.stoppage_ticks_half1 + TICKS_PER_MINUTE / 2).min(6 * TICKS_PER_MINUTE);
         } else if self.half == 2 {
-            self.stoppage_ticks_half2 = (self.stoppage_ticks_half2 + 75).min(8 * TICKS_PER_MINUTE);
+            self.stoppage_ticks_half2 = (self.stoppage_ticks_half2 + TICKS_PER_MINUTE / 2).min(8 * TICKS_PER_MINUTE);
         }
 
         self.push_event(
@@ -798,10 +854,16 @@ impl MatchEngine {
             .map(|f| f.kind == FlightKind::Shot)
             .unwrap_or(false)
             && self.flight_age_ticks < 40;
+        // M8: a penalty awarded at the end of a half is always taken before the whistle
+        let penalty_pending = self
+            .pending_set_piece
+            .as_ref()
+            .is_some_and(|sp| sp.kind == SetPieceKind::Penalty);
+        let hold_whistle = active_shot || penalty_pending;
 
         if self.half == 1
             && self.phase != MatchPhase::HalfTime
-            && !active_shot
+            && !hold_whistle
             && self.tick >= HALF_DURATION_TICKS + self.stoppage_ticks_half1
         {
             self.trigger_half_time();
@@ -809,7 +871,7 @@ impl MatchEngine {
         }
         if self.half == 2
             && self.phase != MatchPhase::HalfTime
-            && !active_shot
+            && !hold_whistle
             && self.tick >= HALF_DURATION_TICKS * 2 + self.stoppage_ticks_half2
         {
             if self.is_knockout && self.home_score == self.away_score {
@@ -820,7 +882,7 @@ impl MatchEngine {
                 self.last_pass_kicker_by_team = [None, None];
                 for p in &mut self.players {
                     if !p.sent_off {
-                        p.stamina = (p.stamina + 0.06).min(0.92);
+                        p.stamina = p.stamina.max((p.stamina + 0.06).min(0.92));
                         p.vel = Vec2::ZERO;
                     }
                 }
@@ -850,7 +912,7 @@ impl MatchEngine {
 
         // Extra Time Half 1 -> Extra Time Half 2 (105')
         if self.half == 3
-            && !active_shot
+            && !hold_whistle
             && self.tick >= HALF_DURATION_TICKS * 2 + ET_HALF_DURATION_TICKS + TICKS_PER_MINUTE
         {
             self.half = 4;
@@ -858,7 +920,7 @@ impl MatchEngine {
             self.last_pass_kicker_by_team = [None, None];
             for p in &mut self.players {
                 if !p.sent_off {
-                    p.stamina = (p.stamina + 0.04).min(0.90);
+                    p.stamina = p.stamina.max((p.stamina + 0.04).min(0.90));
                     p.vel = Vec2::ZERO;
                 }
             }
@@ -882,7 +944,7 @@ impl MatchEngine {
 
         // End of Extra Time (120') -> Penalty Shootout if still level!
         if self.half == 4
-            && !active_shot
+            && !hold_whistle
             && self.tick >= HALF_DURATION_TICKS * 2 + ET_HALF_DURATION_TICKS * 2 + TICKS_PER_MINUTE
         {
             if self.home_score == self.away_score {
@@ -1010,6 +1072,10 @@ impl MatchEngine {
         // 1. Handle ball carrier interactions (tackles + carrier decisions) OR free ball physics
         if let Some(owner_idx) = self.ball.owner {
             self.flight_age_ticks = 0;
+            self.rebound_offside = None;
+            if self.gk_in_hands.is_some_and(|g| g != owner_idx) {
+                self.gk_in_hands = None;
+            }
             let facing_dir = Vec2::from_angle(self.players[owner_idx].facing);
             let ball_xy = (self.players[owner_idx].pos + facing_dir * 0.45).clamp_to_pitch(0.1);
             self.ball.pos = Vec3::new(ball_xy.x, ball_xy.y, 0.0);
@@ -1023,6 +1089,7 @@ impl MatchEngine {
                 }
             }
         } else {
+            self.gk_in_hands = None;
             self.flight_age_ticks += 1;
             let prev_pos = self.ball.pos;
             self.ball
@@ -1064,35 +1131,42 @@ impl MatchEngine {
         );
     }
 
+    /// Penalty shootout (M13): a coin toss decides who kicks first, every player on the pitch
+    /// including the keeper is eligible (keeper last), and the side with more players left
+    /// reduces its list to match the other, as the Laws require.
     fn resolve_penalty_shootout(&mut self) {
         let takers_for = |team: TeamSide| -> Vec<(String, f32)> {
-            let mut list: Vec<(String, f32)> = self
+            let mut list: Vec<(String, f32, bool)> = self
                 .players
                 .iter()
-                .filter(|p| p.team == team && !p.sent_off && p.is_on_pitch && !p.is_gk())
+                .filter(|p| p.team == team && !p.sent_off && p.is_on_pitch)
                 .map(|p| {
                     let skill = Player::norm(p.player.technical.finishing) * 0.45
                         + Player::norm(p.player.mental.composure) * 0.35
                         + Player::norm(p.player.technical.technique) * 0.20;
-                    (p.player.name.clone(), skill)
+                    (p.player.name.clone(), skill, p.is_gk())
                 })
                 .collect();
-            list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            if list.is_empty() {
-                list.push(("Penalty Taker".to_string(), 0.5));
+            // Best takers first, the keeper last
+            list.sort_by(|a, b| a.2.cmp(&b.2).then(b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)));
+            let mut out: Vec<(String, f32)> = list.into_iter().map(|(n, s, _)| (n, s)).collect();
+            if out.is_empty() {
+                out.push(("Penalty Taker".to_string(), 0.5));
             }
-            list
+            out
         };
 
-        let home_takers = takers_for(TeamSide::Home);
-        let away_takers = takers_for(TeamSide::Away);
-        let home_gk_skill = Player::norm(self.players[0].player.technical.gk_reflexes) * 0.6
-            + Player::norm(self.players[0].player.technical.gk_positioning) * 0.4;
-        let away_gk_skill = Player::norm(self.players[11].player.technical.gk_reflexes) * 0.6
-            + Player::norm(self.players[11].player.technical.gk_positioning) * 0.4;
-
-        let mut ph: u8 = 0;
-        let mut pa: u8 = 0;
+        let mut home_takers = takers_for(TeamSide::Home);
+        let mut away_takers = takers_for(TeamSide::Away);
+        let n = home_takers.len().min(away_takers.len());
+        home_takers.truncate(n);
+        away_takers.truncate(n);
+        let gk_skill = |idx: usize| {
+            Player::norm(self.players[idx].player.technical.gk_reflexes) * 0.6
+                + Player::norm(self.players[idx].player.technical.gk_positioning) * 0.4
+        };
+        let home_gk_skill = gk_skill(0);
+        let away_gk_skill = gk_skill(11);
 
         self.push_event(
             TeamSide::Home,
@@ -1103,77 +1177,59 @@ impl MatchEngine {
             "Still level after 120 minutes! The match will be decided by a Penalty Shootout!".to_string(),
         );
 
+        let first = if self.rng.chance(0.5) { TeamSide::Home } else { TeamSide::Away };
+        let order = [first, first.opposite()];
+        // Goals and kicks taken, indexed like `order`
+        let mut goals = [0u8; 2];
+        let mut taken = [0u8; 2];
+
         let mut round: u8 = 0;
-        loop {
+        'shootout: loop {
             round += 1;
-            let h_idx = ((round - 1) as usize) % home_takers.len();
-            let a_idx = ((round - 1) as usize) % away_takers.len();
-
-            // Home kick
-            let (h_name, h_skill) = &home_takers[h_idx];
-            let h_prob = (0.74 + (h_skill - away_gk_skill) * 0.22).clamp(0.58, 0.90);
-            let h_scored = self.rng.chance(h_prob);
-            if h_scored {
-                ph += 1;
-            }
-            self.push_event(
-                TeamSide::Home,
-                None,
-                Some(h_name.clone()),
-                Vec2::new(PITCH_LENGTH - PENALTY_SPOT_DIST, HALF_WIDTH),
-                MatchEventKind::PenaltyAwarded,
-                format!(
-                    "Penalties Rd {}: {} {}! ({}-{})",
-                    round,
-                    h_name,
-                    if h_scored { "SCORES" } else { "MISSES" },
-                    ph,
-                    pa
-                ),
-            );
-
-            // Check early clinch inside first 5 rounds after Home kick
-            if round <= 5 {
-                let away_rem = 5 - (round - 1);
-                let home_rem = 5 - round;
-                if ph > pa + away_rem || pa > ph + home_rem {
-                    break;
+            for k in 0..2 {
+                let side = order[k];
+                let (takers, keeper_skill, spot_x) = match side {
+                    TeamSide::Home => (&home_takers, away_gk_skill, PITCH_LENGTH - PENALTY_SPOT_DIST),
+                    TeamSide::Away => (&away_takers, home_gk_skill, PENALTY_SPOT_DIST),
+                };
+                let (name, skill) = takers[(round as usize - 1) % takers.len()].clone();
+                let prob = (0.74 + (skill - keeper_skill) * 0.22).clamp(0.58, 0.90);
+                let scored = self.rng.chance(prob);
+                taken[k] += 1;
+                if scored {
+                    goals[k] += 1;
                 }
-            }
+                let (ph, pa) = if first == TeamSide::Home { (goals[0], goals[1]) } else { (goals[1], goals[0]) };
+                self.push_event(
+                    side,
+                    None,
+                    Some(name.clone()),
+                    Vec2::new(spot_x, HALF_WIDTH),
+                    MatchEventKind::PenaltyAwarded,
+                    format!(
+                        "Penalties Rd {}: {} {}! ({}-{})",
+                        round,
+                        name,
+                        if scored { "SCORES" } else { "MISSES" },
+                        ph,
+                        pa
+                    ),
+                );
 
-            // Away kick
-            let (a_name, a_skill) = &away_takers[a_idx];
-            let a_prob = (0.74 + (a_skill - home_gk_skill) * 0.22).clamp(0.58, 0.90);
-            let a_scored = self.rng.chance(a_prob);
-            if a_scored {
-                pa += 1;
-            }
-            self.push_event(
-                TeamSide::Away,
-                None,
-                Some(a_name.clone()),
-                Vec2::new(PENALTY_SPOT_DIST, HALF_WIDTH),
-                MatchEventKind::PenaltyAwarded,
-                format!(
-                    "Penalties Rd {}: {} {}! ({}-{})",
-                    round,
-                    a_name,
-                    if a_scored { "SCORES" } else { "MISSES" },
-                    ph,
-                    pa
-                ),
-            );
-
-            if round < 5 {
-                let rem = 5 - round;
-                if ph > pa + rem || pa > ph + rem {
-                    break;
+                if round <= 5 {
+                    // Decided once one side can no longer be caught within the first five kicks
+                    let rem = [5 - taken[0].min(5), 5 - taken[1].min(5)];
+                    if goals[0] > goals[1] + rem[1] || goals[1] > goals[0] + rem[0] {
+                        break 'shootout;
+                    }
                 }
-            } else if ph != pa {
-                break;
+                if k == 1 && round >= 5 && goals[0] != goals[1] {
+                    break 'shootout;
+                }
             }
         }
 
+        let (ph, pa) = if first == TeamSide::Home { (goals[0], goals[1]) } else { (goals[1], goals[0]) };
         self.penalties_home = Some(ph);
         self.penalties_away = Some(pa);
     }
@@ -1183,7 +1239,7 @@ impl MatchEngine {
         self.ball.place_at(Vec2::new(HALF_LENGTH, HALF_WIDTH));
         for p in &mut self.players {
             if !p.sent_off {
-                p.stamina = (p.stamina + 0.11).min(0.95);
+                p.stamina = p.stamina.max((p.stamina + 0.11).min(0.95));
                 p.vel = Vec2::ZERO;
             }
         }
@@ -1201,6 +1257,7 @@ impl MatchEngine {
     }
 
     fn schedule_set_piece(&mut self, kind: SetPieceKind, team: TeamSide, spot: Vec2, delay_secs: f32) {
+        self.rebound_offside = None;
         self.phase = MatchPhase::SetPiece(kind);
         self.ball.place_at(spot);
         self.ball.last_touch_team = Some(team);
@@ -1527,7 +1584,7 @@ impl MatchEngine {
                             cur_sec,
                             &mut self.rng,
                         );
-                        self.events.push(ev);
+                        self.record_shot(ev);
                     } else if fk_routine == FreeKickRoutine::DirectOrCross && dist_to_goal <= 44.0 {
                         // Lofted delivery into the box (offside law DOES apply on free kicks!)
                         let box_spot = Vec2::new(
@@ -1618,10 +1675,13 @@ impl MatchEngine {
                         cur_sec,
                         &mut self.rng,
                     );
-                    self.events.push(ev);
+                    self.record_shot(ev);
                 }
             }
         }
+        // The ball was loose while the set piece was being set up; the kick starts a new flight.
+        // Without this reset the taker could "collect" his own kick on the very next tick.
+        self.flight_age_ticks = 0;
     }
 
     fn position_players_for_set_piece(&mut self, sp: &PendingSetPiece) {
@@ -1694,7 +1754,7 @@ impl MatchEngine {
     /// Runs tackle / dribble / foul duels when an opposing defender closes within 1.55m of ball carrier.
     /// Returns `true` if play was stopped (foul/penalty) or possession changed cleanly.
     fn check_tackles(&mut self, owner_idx: usize) -> bool {
-        if self.players[owner_idx].control_grace > 0.0 || self.players[owner_idx].is_gk() {
+        if self.players[owner_idx].control_grace > 0.0 || self.gk_in_hands == Some(owner_idx) {
             return false;
         }
         let owner_team = self.players[owner_idx].team;
@@ -1768,10 +1828,11 @@ impl MatchEngine {
         let def_name = self.players[def_idx].player.name.clone();
         let def_team = self.players[def_idx].team;
         let att_id = self.players[owner_idx].player.id.clone();
+        let att_id_for_dribble = att_id.clone();
         let att_name = self.players[owner_idx].player.name.clone();
 
         let box_def_bonus = if owner_rel_x > 76.0 { 0.05 } else { 0.0 };
-        let win_prob = (0.48 + box_def_bonus + (def_score - att_score) * 0.64).clamp(0.20, 0.82);
+        let win_prob = (0.30 + box_def_bonus + (def_score - att_score) * 0.64).clamp(0.20, 0.82);
         let roll = self.rng.next_f32();
 
         // Foul probability scales inversely with tackling/decisions & temperament, modulated fairly by Referee strictness!
@@ -1779,9 +1840,18 @@ impl MatchEngine {
         let in_box = is_in_penalty_area(owner_pos, def_goal_x);
         let temp = Player::norm(self.players[def_idx].player.personality.temperament);
         let box_caution = if in_box { 0.22 } else { 1.0 };
-        let foul_prob = ((0.35 - tackling_attr * 0.065 - decisions_attr * 0.050 - temp * 0.032)
+        // M16: referees give the home side slightly the better of 50-50 calls
+        let venue_bias = if self.home_advantage_bonus <= 0.0 {
+            1.0
+        } else if def_team == TeamSide::Home {
+            0.90
+        } else {
+            1.10
+        };
+        let foul_prob = ((0.45 - tackling_attr * 0.065 - decisions_attr * 0.050 - temp * 0.032)
             * box_caution
-            * self.referee.strictness)
+            * self.referee.strictness
+            * venue_bias)
             .clamp(0.060, 0.40);
 
         if roll < win_prob {
@@ -1808,6 +1878,7 @@ impl MatchEngine {
                     },
                     format!("{} slides in to put the ball behind for a corner!", def_name),
                 );
+                self.push_failed_dribble(owner_team, att_id_for_dribble, att_name.clone(), owner_pos);
                 return true;
             }
 
@@ -1835,6 +1906,7 @@ impl MatchEngine {
                 },
                 format!("{} wins the ball cleanly from {}!", def_name, att_name),
             );
+            self.push_failed_dribble(owner_team, att_id_for_dribble, att_name.clone(), owner_pos);
             true
         } else if roll < win_prob + foul_prob {
             // FOUL committed!
@@ -2006,6 +2078,19 @@ impl MatchEngine {
         }
     }
 
+    /// M1: a challenge the ball carrier loses is a failed dribble (successful ones are logged
+    /// when the carrier beats the challenge), so dribble success is no longer always 100%.
+    fn push_failed_dribble(&mut self, team: TeamSide, player_id: String, player_name: String, pos: Vec2) {
+        self.push_event(
+            team,
+            Some(player_id),
+            Some(player_name),
+            pos,
+            MatchEventKind::Dribble { successful: false },
+            String::new(),
+        );
+    }
+
     fn run_carrier_decision(&mut self, owner_idx: usize) {
         let team = self.players[owner_idx].team;
         let instructions = self.tactics_for(team).instructions.clone();
@@ -2055,7 +2140,7 @@ impl MatchEngine {
                     cur_sec,
                     &mut self.rng,
                 );
-                self.events.push(ev);
+                self.record_shot(ev);
             }
             CarrierAction::Pass {
                 receiver_idx,
@@ -2106,6 +2191,47 @@ impl MatchEngine {
         }
     }
 
+    /// Pushes a shot event after deciding `on_target` from the ball's real flight (M6).
+    /// `execute_shot` judges it from the aim point, which ignores drag, swerve and wind.
+    fn record_shot(&mut self, mut ev: MatchEvent) {
+        let on_target = self.shot_trajectory_on_target();
+        if let MatchEventKind::Shot(ctx) = &mut ev.kind {
+            ctx.on_target = on_target;
+        }
+        if let Some(fl) = self.ball.flight.as_mut() {
+            fl.shot_on_target = on_target;
+        }
+        self.events.push(ev);
+    }
+
+    /// Simulates the free ball forward (no players) and reports whether it would cross the goal
+    /// line inside the frame. Woodwork counts as off target.
+    fn shot_trajectory_on_target(&self) -> bool {
+        let mut ball = self.ball.clone();
+        let decel = self.conditions.ground_decel();
+        let wind = self.conditions.wind_vec();
+        for _ in 0..80 {
+            let prev = ball.pos;
+            ball.step_physics_with_env(DT, decel, wind);
+            let crossed_x = if ball.pos.x < 0.0 {
+                0.0
+            } else if ball.pos.x > PITCH_LENGTH {
+                PITCH_LENGTH
+            } else {
+                if ball.vel.speed_2d() < 0.5 {
+                    return false;
+                }
+                continue;
+            };
+            let dx = ball.pos.x - prev.x;
+            let f = if dx.abs() > 1e-4 { (crossed_x - prev.x) / dx } else { 1.0 };
+            let y = prev.y + (ball.pos.y - prev.y) * f;
+            let z = prev.z + (ball.pos.z - prev.z) * f;
+            return y > GOAL_Y_MIN + 0.19 && y < GOAL_Y_MAX - 0.19 && z < GOAL_HEIGHT - 0.18;
+        }
+        false
+    }
+
     /// Checks goals, woodwork hits, corners, goal kicks, and throw-ins.
     /// Returns `true` if ball exited play and a restart was scheduled.
     fn check_ball_boundaries(&mut self, prev_pos: Vec3) -> bool {
@@ -2149,7 +2275,9 @@ impl MatchEngine {
                 self.ball.vel.x = -self.ball.vel.x * 0.55;
                 self.ball.vel.y = self.ball.vel.y * 0.6 + self.rng.range_f32(-3.5, 3.5);
                 self.ball.vel.z = self.rng.range_f32(1.5, 4.5);
-                self.ball.flight = None;
+                if let Some(fl) = self.ball.flight.take() {
+                    self.rebound_offside = Some((fl.kicker_team, fl.offside_flagged_receivers));
+                }
                 self.push_event(
                     scoring_team,
                     None,
@@ -2208,6 +2336,41 @@ impl MatchEngine {
                         (None, None, None, 0.25, false, false, false)
                     };
 
+                // M6: a goal from a pass, cross or deflection had no Shot event, so goals could
+                // exceed shots on target. Log the decisive touch as an on-target shot.
+                let came_from_shot = self
+                    .ball
+                    .flight
+                    .as_ref()
+                    .is_some_and(|f| f.kind == FlightKind::Shot && f.kicker_team == scoring_team);
+                if !is_own_goal && !came_from_shot {
+                    let touch_pos = self
+                        .ball
+                        .last_touch_player
+                        .map(|i| self.players[i].pos)
+                        .unwrap_or(Vec2::new(crossed_x, cross_y));
+                    let goal_center = Vec2::new(crossed_x, HALF_WIDTH);
+                    self.push_event(
+                        scoring_team,
+                        scorer_id.clone(),
+                        scorer_name.clone(),
+                        touch_pos,
+                        MatchEventKind::Shot(ShotContext {
+                            distance: touch_pos.distance(goal_center),
+                            visible_angle: 0.0,
+                            shot_type: if is_hdr { ShotType::Header } else { ShotType::Driven },
+                            pressure: 0.0,
+                            is_one_on_one: false,
+                            is_counter: false,
+                            is_set_piece: false,
+                            on_target: true,
+                            xg,
+                            assist_player_id: assist_id.clone(),
+                        }),
+                        String::new(),
+                    );
+                }
+
                 let club_name = if scoring_team == TeamSide::Home {
                     self.home_club_name.clone()
                 } else {
@@ -2251,9 +2414,9 @@ impl MatchEngine {
 
                 // Add 30 match-seconds (75 ticks at 150 ticks/min) of stoppage time per goal (capped)
                 if self.half == 1 {
-                    self.stoppage_ticks_half1 = (self.stoppage_ticks_half1 + 75).min(6 * TICKS_PER_MINUTE);
+                    self.stoppage_ticks_half1 = (self.stoppage_ticks_half1 + TICKS_PER_MINUTE / 2).min(6 * TICKS_PER_MINUTE);
                 } else if self.half == 2 {
-                    self.stoppage_ticks_half2 = (self.stoppage_ticks_half2 + 75).min(8 * TICKS_PER_MINUTE);
+                    self.stoppage_ticks_half2 = (self.stoppage_ticks_half2 + TICKS_PER_MINUTE / 2).min(8 * TICKS_PER_MINUTE);
                 }
 
                 self.arrange_kickoff_positions(defending_team);
@@ -2393,6 +2556,7 @@ impl MatchEngine {
                             let b_name = self.players[b_idx].player.name.clone();
                             self.ball.last_touch_team = Some(b_team);
                             self.ball.last_touch_player = Some(b_idx);
+                            self.rebound_offside = Some((fl.kicker_team, fl.offside_flagged_receivers.clone()));
                             self.ball.flight = None;
                             // Deflect loosely: shots blocked inside/near box frequently ricochet behind byline for a corner!
                             let def_goal_x = defending_goal_x(b_team, sh);
@@ -2435,22 +2599,13 @@ impl MatchEngine {
                         + Player::norm(gk.player.physical.jumping) * 0.70
                         + gk_form.clamp(-0.08, 0.20) * 1.65)
                         .clamp(3.4, 6.6);
-                    // Evaluate actual live ball trajectory toward goal mouth (handles Magnus spin & wind drift)
-                    let goal_x = defending_goal_x(gk.team, sh);
-                    let dx = ball_xy.x - prev_xy.x;
-                    let moving_toward_goal = if goal_x < 1.0 { dx < -0.1 } else { dx > 0.1 };
-                    let projected_goal_y = if dx.abs() > 0.05 {
-                        let frac = (goal_x - prev_xy.x) / dx;
-                        prev_xy.y + (ball_xy.y - prev_xy.y) * frac.clamp(0.0, 2.5)
-                    } else {
-                        ball_xy.y
-                    };
-                    let threatens_goal = moving_toward_goal
-                        && (GOAL_Y_MIN - 0.85..=GOAL_Y_MAX + 0.85).contains(&projected_goal_y);
+                    // M5: `shot_on_target` comes from the simulated trajectory (see `record_shot`),
+                    // so the keeper only dives at, and is only credited with saving, shots that
+                    // would otherwise have scored. Wide shots fly past for goal kicks.
                     if (0.0..=1.0).contains(&t)
                         && perp <= dive_reach
                         && ball_z <= GOAL_HEIGHT + 0.35
-                        && (threatens_goal || fl.shot_on_target)
+                        && fl.shot_on_target
                     {
                         let reflexes = Player::norm(gk.player.technical.gk_reflexes);
                         let positioning = Player::norm(gk.player.technical.gk_positioning);
@@ -2464,7 +2619,7 @@ impl MatchEngine {
                         let xg_penalty = fl.shot_xg * 0.26;
                         let gk_skill = reflexes * 0.42 + positioning * 0.34 + handling * 0.24;
 
-                        let mut save_prob = (0.30 + gk_skill * 0.48 + gk_form * 0.28
+                        let mut save_prob = (0.41 + gk_skill * 0.48 + gk_form * 0.28
                             - reach_penalty
                             - speed_penalty
                             - xg_penalty)
@@ -2482,6 +2637,7 @@ impl MatchEngine {
 
                             self.ball.last_touch_team = Some(gk_team);
                             self.ball.last_touch_player = Some(gk_idx);
+                            self.rebound_offside = Some((fl.kicker_team, fl.offside_flagged_receivers.clone()));
                             self.ball.flight = None;
 
                             // Catch cleanly vs fingertip parry behind byline (corners) or rebound
@@ -2510,6 +2666,7 @@ impl MatchEngine {
                                 self.ball.vel = Vec3::ZERO;
                                 self.players[gk_idx].decision_cooldown = 0.45;
                                 self.players[gk_idx].control_grace = 0.85;
+                                self.gk_in_hands = Some(gk_idx);
                             }
 
                             self.push_event(
@@ -2542,6 +2699,12 @@ impl MatchEngine {
 
         let kicker_idx = self.ball.flight.as_ref().map(|f| f.kicker_index);
         let kicker_team = self.ball.flight.as_ref().map(|f| f.kicker_team);
+        let flight_is_pass = self.ball.flight.as_ref().is_some_and(|f| {
+            matches!(
+                f.kind,
+                FlightKind::GroundPass | FlightKind::ThroughBall | FlightKind::LoftedPass | FlightKind::Cross
+            )
+        });
         let intended_recv = self.ball.flight.as_ref().and_then(|f| f.intended_receiver);
         let ball_speed = self.ball.vel.speed_2d();
         let mut contenders: Vec<(usize, f32)> = Vec::new();
@@ -2561,7 +2724,10 @@ impl MatchEngine {
             }
 
             let (perp, t) = p.pos.distance_to_segment(prev_xy, ball_xy);
-            let reach = if p.is_gk() {
+            let can_use_hands = p.is_gk()
+                && is_in_penalty_area(p.pos, defending_goal_x(p.team, sh))
+                && !(flight_is_pass && kicker_team == Some(p.team));
+            let reach = if can_use_hands {
                 1.75
             } else if Some(p.index) == intended_recv {
                 1.85
@@ -2573,12 +2739,13 @@ impl MatchEngine {
             };
 
             if (0.0..=1.0).contains(&t) && perp <= reach {
-                // Fast ground passes are harder for opponents to cleanly intercept mid-flight
-                if is_opponent_pass && ball_speed > 9.0 {
+                // An opponent in the lane only cuts out a moving pass some of the time, less often
+                // the faster it travels; a slow or dead ball is simply collected
+                if is_opponent_pass && ball_speed > 4.0 {
                     let ant = Player::norm(p.player.mental.anticipation);
                     let agi = Player::norm(p.player.physical.agility);
-                    let speed_pen = ((ball_speed - 9.0) / 22.0).clamp(0.0, 0.55);
-                    let intercept_prob = (0.34 + ant * 0.32 + agi * 0.14 - speed_pen).clamp(0.10, 0.72);
+                    let speed_pen = ((ball_speed - 4.0) / 24.0).clamp(0.0, 0.55);
+                    let intercept_prob = (INTERCEPT_BASE + ant * 0.30 + agi * 0.12 - speed_pen).clamp(0.08, 0.70);
                     if !self.rng.chance(intercept_prob) {
                         continue;
                     }
@@ -2622,6 +2789,23 @@ impl MatchEngine {
                 if winner_team == fl.kicker_team {
                     // Check OFFSIDE!
                     if fl.offside_flagged_receivers.contains(&winner_idx) {
+                        // M7: the pass still counts, as an unsuccessful one
+                        self.push_event(
+                            fl.kicker_team,
+                            Some(fl.kicker_id.clone()),
+                            Some(fl.kicker_name.clone()),
+                            fl.origin,
+                            MatchEventKind::Pass {
+                                target_player_id: None,
+                                end_pos: winner_pos,
+                                completed: false,
+                                progressive: false,
+                                key_pass: false,
+                                is_through_ball: fl.kind == FlightKind::ThroughBall,
+                                is_cross: fl.kind == FlightKind::Cross,
+                            },
+                            String::new(),
+                        );
                         self.push_event(
                             fl.kicker_team,
                             Some(winner_id),
@@ -2636,6 +2820,28 @@ impl MatchEngine {
                             winner_pos,
                             1.0,
                         );
+                        return;
+                    }
+
+                    // M7: a pass nobody reached, collected again by its own kicker, is unsuccessful
+                    if winner_idx == fl.kicker_index {
+                        self.push_event(
+                            fl.kicker_team,
+                            Some(fl.kicker_id.clone()),
+                            Some(fl.kicker_name.clone()),
+                            fl.origin,
+                            MatchEventKind::Pass {
+                                target_player_id: None,
+                                end_pos: winner_pos,
+                                completed: false,
+                                progressive: false,
+                                key_pass: false,
+                                is_through_ball: fl.kind == FlightKind::ThroughBall,
+                                is_cross: fl.kind == FlightKind::Cross,
+                            },
+                            String::new(),
+                        );
+                        self.take_control_of_ball(winner_idx);
                         return;
                     }
 
@@ -2692,15 +2898,16 @@ impl MatchEngine {
                             cur_sec,
                             &mut self.rng,
                         );
-                        self.events.push(ev);
+                        self.record_shot(ev);
+                        self.flight_age_ticks = 0;
                         return;
                     }
                 } else {
-                    // INTERCEPTION by opponent!
+                    // Opponent wins the pass: an unsuccessful pass for the kicker first
                     self.push_event(
                         fl.kicker_team,
-                        Some(fl.kicker_id),
-                        Some(fl.kicker_name),
+                        Some(fl.kicker_id.clone()),
+                        Some(fl.kicker_name.clone()),
                         fl.origin,
                         MatchEventKind::Pass {
                             target_player_id: None,
@@ -2713,34 +2920,60 @@ impl MatchEngine {
                         },
                         String::new(),
                     );
-                    self.push_event(
-                        winner_team,
-                        Some(winner_id.clone()),
-                        Some(winner_name.clone()),
-                        winner_pos,
-                        MatchEventKind::Interception,
-                        format!("{} reads the pass and intercepts!", winner_name),
-                    );
-                    // Defensive header/clearance on crosses inside own penalty area frequently goes behind for a corner!
-                    if fl.kind == FlightKind::Cross && is_in_penalty_area(winner_pos, defending_goal_x(winner_team, sh)) && self.rng.chance(0.45) {
-                        let def_goal_x = defending_goal_x(winner_team, sh);
-                        let byline_x = if def_goal_x < 1.0 { -1.0 } else { 1.0 };
-                        let wide_y = if winner_pos.y >= HALF_WIDTH { 0.65 } else { -0.65 };
-                        let dir = Vec2::new(byline_x, wide_y).normalized();
-                        self.ball.owner = None;
-                        self.ball.last_touch_team = Some(winner_team);
-                        self.ball.last_touch_player = Some(winner_idx);
-                        self.ball.vel = Vec3::new(dir.x * 16.5, dir.y * 16.5, 2.8);
+
+                    let def_goal_x = defending_goal_x(winner_team, sh);
+                    let in_own_third = (winner_pos.x - def_goal_x).abs() < 33.0;
+                    let aerial = ball_z > 1.15;
+                    let is_gk = self.players[winner_idx].is_gk();
+
+                    // M3: a defender meeting an aerial ball in his own third heads it clear rather
+                    // than controlling it. A clearance, not an interception.
+                    if aerial && in_own_third && !is_gk {
+                        let to_corner = fl.kind == FlightKind::Cross
+                            && is_in_penalty_area(winner_pos, def_goal_x)
+                            && self.rng.chance(0.45);
+                        if to_corner {
+                            let byline_x = if def_goal_x < 1.0 { -1.0 } else { 1.0 };
+                            let wide_y = if winner_pos.y >= HALF_WIDTH { 0.65 } else { -0.65 };
+                            let dir = Vec2::new(byline_x, wide_y).normalized();
+                            self.ball.owner = None;
+                            self.ball.last_touch_team = Some(winner_team);
+                            self.ball.last_touch_player = Some(winner_idx);
+                            self.ball.vel = Vec3::new(dir.x * 16.5, dir.y * 16.5, 2.8);
+                        } else {
+                            execute_clearance(winner_idx, &mut self.players, &mut self.ball, sh, &mut self.rng);
+                            self.flight_age_ticks = 0;
+                        }
                         self.push_event(
                             winner_team,
                             Some(winner_id),
                             Some(winner_name.clone()),
                             winner_pos,
                             MatchEventKind::Clearance,
-                            format!("{} heads the cross behind for a corner.", winner_name),
+                            if to_corner {
+                                format!("{} heads the cross behind for a corner.", winner_name)
+                            } else {
+                                format!("{} heads it clear.", winner_name)
+                            },
                         );
                         return;
                     }
+
+                    // M4: only a pass still moving at pace is intercepted; picking up a dead ball
+                    // or a keeper claiming it is a recovery
+                    let intercepted = ball_speed >= 4.0 && !is_gk;
+                    self.push_event(
+                        winner_team,
+                        Some(winner_id.clone()),
+                        Some(winner_name.clone()),
+                        winner_pos,
+                        if intercepted { MatchEventKind::Interception } else { MatchEventKind::Recovery },
+                        if intercepted {
+                            format!("{} reads the pass and intercepts!", winner_name)
+                        } else {
+                            String::new()
+                        },
+                    );
                     // PPDA high defensive action tracking
                     let opp_rel_x = world_to_rel_x(winner_pos.x, fl.kicker_team, sh);
                     if opp_rel_x <= 63.0 {
@@ -2765,8 +2998,92 @@ impl MatchEngine {
                     String::new(),
                 );
             }
+        } else {
+            // M9: a rebound off the keeper, a defender's block or the woodwork reaching a player
+            // who was offside when the shot was struck
+            if let Some((shooting_team, flagged)) = self.rebound_offside.take() {
+                if shooting_team == winner_team && flagged.contains(&winner_idx) {
+                    self.push_event(
+                        winner_team,
+                        Some(winner_id),
+                        Some(winner_name.clone()),
+                        winner_pos,
+                        MatchEventKind::Offside,
+                        format!("Offside! {} was beyond the last defender when the shot was struck.", winner_name),
+                    );
+                    self.schedule_set_piece(SetPieceKind::FreeKick, winner_team.opposite(), winner_pos, 1.0);
+                    return;
+                }
+            }
+            if self.ball.last_touch_player != Some(winner_idx) {
+                // M2: a loose ball after a block, parry, post hit, deflected tackle or heavy touch,
+                // won by anyone but the player who last touched it
+                self.push_event(
+                    winner_team,
+                    Some(winner_id),
+                    Some(winner_name),
+                    winner_pos,
+                    MatchEventKind::Recovery,
+                    String::new(),
+                );
+            }
         }
 
+        // M3: a defender who wins the ball back near his own goal with an opponent close by
+        // usually clears it first time instead of trying to play out
+        let regained = self.ball.last_touch_team != Some(winner_team);
+        if regained && self.should_clear_first_time(winner_idx) {
+            execute_clearance(winner_idx, &mut self.players, &mut self.ball, sh, &mut self.rng);
+            self.flight_age_ticks = 0;
+            self.push_event(
+                winner_team,
+                Some(self.players[winner_idx].player.id.clone()),
+                Some(self.players[winner_idx].player.name.clone()),
+                winner_pos,
+                MatchEventKind::Clearance,
+                String::new(),
+            );
+            return;
+        }
+
+        self.take_control_of_ball(winner_idx);
+        let hands = self.players[winner_idx].is_gk()
+            && is_in_penalty_area(winner_pos, defending_goal_x(winner_team, sh))
+            && !(flight_is_pass && kicker_team == Some(winner_team));
+        if hands && self.ball.owner == Some(winner_idx) {
+            self.gk_in_hands = Some(winner_idx);
+        }
+    }
+
+    fn should_clear_first_time(&mut self, idx: usize) -> bool {
+        let p = &self.players[idx];
+        if p.is_gk() {
+            return false;
+        }
+        let own_goal = Vec2::new(defending_goal_x(p.team, self.second_half()), HALF_WIDTH);
+        let dist_to_goal = p.pos.distance(own_goal);
+        if dist_to_goal > 30.0 {
+            return false;
+        }
+        let nearest_opp = self
+            .players
+            .iter()
+            .filter(|o| o.team != p.team && o.is_on_pitch && !o.sent_off)
+            .map(|o| o.pos.distance(p.pos))
+            .fold(f32::MAX, f32::min);
+        let danger = if dist_to_goal < 18.0 { 7.0 } else { 4.5 };
+        if nearest_opp > danger {
+            return false;
+        }
+        let composure = Player::norm(p.player.mental.composure);
+        let chance = if dist_to_goal < 18.0 { 0.80 } else { 0.55 } - composure * 0.25;
+        self.rng.chance(chance)
+    }
+
+    /// The player who won the ball takes it: a clean first touch, or a heavy touch that runs
+    /// a couple of metres away (fast ball, poor first touch, wet pitch).
+    fn take_control_of_ball(&mut self, winner_idx: usize) {
+        let winner_team = self.players[winner_idx].team;
         // First-touch control check (heavy touch if incoming ball is fast & poor first_touch, worsened by wet pitch!)
         let incoming_speed = self.ball.vel.speed_2d();
         let first_touch = Player::norm(self.players[winner_idx].player.technical.first_touch);
@@ -2805,6 +3122,41 @@ impl MatchEngine {
         let home_opp = self.home_tactics.opposition_instructions.clone();
         let away_opp = self.away_tactics.opposition_instructions.clone();
 
+        // During a pass, the intended receiver runs onto it and the passer doesn't chase it
+        let pass_run = self.ball.flight.as_ref().and_then(|f| {
+            matches!(
+                f.kind,
+                FlightKind::GroundPass | FlightKind::ThroughBall | FlightKind::LoftedPass | FlightKind::Cross
+            )
+            .then(|| {
+                // Meet the ball where its path passes closest to the receiver: along the ground
+                // roll up to where it would stop, or at the aim point for a ball in the air.
+                let rest_point = if self.ball.pos.z < 0.3 {
+                    let v = self.ball.vel.xy();
+                    let speed = v.length();
+                    if speed > 0.1 {
+                        ball_xy + v * (1.0 / speed) * (speed * speed / (2.0 * self.conditions.ground_decel()))
+                    } else {
+                        ball_xy
+                    }
+                } else {
+                    f.target
+                };
+                let meet_point = f
+                    .intended_receiver
+                    .map(|r| {
+                        let (_, t) = self.players[r].pos.distance_to_segment(ball_xy, rest_point);
+                        ball_xy + (rest_point - ball_xy) * t.clamp(0.0, 1.0)
+                    })
+                    .unwrap_or(rest_point);
+                PassRun {
+                    team: f.kicker_team,
+                    kicker: f.kicker_index,
+                    receiver: f.intended_receiver,
+                    meet_point,
+                }
+            })
+        });
         let home_plan = build_team_movement_plan(
             &self.players,
             TeamSide::Home,
@@ -2814,6 +3166,7 @@ impl MatchEngine {
             &home_opp,
             self.home_talk.press_intensity_delta,
             sh,
+            pass_run.as_ref(),
         );
         let away_plan = build_team_movement_plan(
             &self.players,
@@ -2824,6 +3177,7 @@ impl MatchEngine {
             &away_opp,
             self.away_talk.press_intensity_delta,
             sh,
+            pass_run.as_ref(),
         );
 
         let mut targets: Vec<(Vec2, f32, PlayerActionState)> = Vec::with_capacity(self.players.len());
@@ -2881,7 +3235,7 @@ impl MatchEngine {
     }
 }
 
-fn resolve_lineup(tactics: &TeamTactics, squad: &[Player]) -> (Vec<Player>, Vec<Player>) {
+fn resolve_lineup(tactics: &TeamTactics, squad: &[Player], club_id: &str) -> (Vec<Player>, Vec<Player>) {
     let mut picked_ids: Vec<String> = Vec::new();
     let mut starters: Vec<Player> = Vec::with_capacity(11);
 
@@ -2918,6 +3272,19 @@ fn resolve_lineup(tactics: &TeamTactics, squad: &[Player]) -> (Vec<Player>, Vec<
         }
     }
 
+    // M12: a squad with fewer than 11 players in total (a custom data pack, or injuries and
+    // suspensions piling up) is completed with low-rated trialists instead of crashing the engine,
+    // which assumes 11 players a side.
+    while starters.len() < 11 {
+        let i = starters.len();
+        let position = tactics.slots.get(i).map(|s| s.position).unwrap_or(if i == 0 {
+            ofm_core::Position::GK
+        } else {
+            ofm_core::Position::CM
+        });
+        starters.push(trialist_player(club_id, i, position));
+    }
+
     let mut bench: Vec<Player> = Vec::new();
     for sid in &tactics.substitutes {
         if let Some(p) = squad
@@ -2942,10 +3309,127 @@ fn resolve_lineup(tactics: &TeamTactics, squad: &[Player]) -> (Vec<Player>, Vec<
     (starters, bench)
 }
 
+/// A low-rated stand-in used only to complete a team that cannot field eleven players.
+fn trialist_player(club_id: &str, n: usize, position: ofm_core::Position) -> Player {
+    use ofm_core::*;
+    let skill = 6;
+    let gk = if position == Position::GK { 8 } else { 3 };
+    Player {
+        id: format!("trialist_{club_id}_{n}"),
+        name: format!("Trialist {}", n + 1),
+        date_of_birth: "2008-01-01".to_string(),
+        nationality: "Valoria".to_string(),
+        club_id: None,
+        shirt_number: (90 + n as u8).min(99),
+        position,
+        secondary_positions: vec![],
+        preferred_foot: PreferredFoot::Right,
+        height_cm: 178,
+        weight_kg: 72,
+        technical: TechnicalAttributes {
+            finishing: skill,
+            passing: skill,
+            first_touch: skill,
+            dribbling: skill,
+            crossing: skill,
+            tackling: skill,
+            heading: skill,
+            long_shots: skill,
+            technique: skill,
+            gk_reflexes: gk,
+            gk_handling: gk,
+            gk_positioning: gk,
+        },
+        physical: PhysicalAttributes {
+            acceleration: skill,
+            pace: skill,
+            stamina: skill,
+            strength: skill,
+            agility: skill,
+            balance: skill,
+            jumping: skill,
+        },
+        mental: MentalAttributes {
+            decisions: skill,
+            anticipation: skill,
+            vision: skill,
+            composure: skill,
+            positioning: skill,
+            concentration: skill,
+            teamwork: skill,
+            work_rate: skill,
+            off_the_ball: skill,
+        },
+        personality: Personality {
+            professionalism: 10,
+            ambition: 10,
+            determination: 10,
+            consistency: 10,
+            temperament: 10,
+        },
+        contract: Contract {
+            weekly_wage: 0,
+            expiry_year: 0,
+            release_clause: None,
+            is_loan: false,
+            loan_from_club_id: None,
+            loan_original_wage: None,
+            loan_original_expiry: None,
+        },
+        development: DevelopmentProfile {
+            true_potential_ceiling: 60,
+            peak_age: 27,
+            development_rate: 1.0,
+            growth_accumulator: 0.0,
+            scout_confidence: 1.0,
+            scout_noise_seed: 0,
+        },
+        condition: 1.0,
+        sharpness: 0.8,
+        morale: 0.6,
+        injury_days_remaining: 0,
+        active_injury: None,
+        injury_history: vec![],
+        suspended_matches: 0,
+        seasons_unattached: 0,
+        season_stats: PlayerSeasonStats::default(),
+        career_history: vec![],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ofm_core::*;
+
+    #[test]
+    fn high_tempo_moves_the_ball_more_often_than_slow_tempo() {
+        let passes_with = |tempo: ofm_tactics::Tempo| -> u32 {
+            let mut total = 0;
+            for seed in 0..6 {
+                let mut home = dummy_team("h", 13);
+                home.tactics.instructions.tempo = tempo;
+                let mut engine = MatchEngine::new(home, dummy_team("a", 13), 100 + seed);
+                let res = engine.run_to_completion();
+                total += res.stats.home.passes_attempted;
+            }
+            total
+        };
+        let high = passes_with(ofm_tactics::Tempo::High);
+        let slow = passes_with(ofm_tactics::Tempo::Slow);
+        assert!(high as f32 > slow as f32 * 1.05, "high={high} slow={slow}");
+    }
+
+    #[test]
+    fn short_squad_is_completed_with_trialists() {
+        let mut home = dummy_team("h", 12);
+        home.squad.truncate(8);
+        let away = dummy_team("a", 12);
+        let mut engine = MatchEngine::new(home, away, 7);
+        let res = engine.run_to_completion();
+        assert!(engine.players[0..11].iter().filter(|p| p.player.id.starts_with("trialist_")).count() == 3);
+        assert!(res.home_score < 30);
+    }
 
     fn dummy_player(id: &str, pos: Position, skill: u8) -> Player {
         Player {

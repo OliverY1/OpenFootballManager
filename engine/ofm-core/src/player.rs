@@ -406,6 +406,16 @@ impl Player {
         }
     }
 
+    /// Weekly wage a player of this ability expects on a new contract. The curve is fitted to
+    /// the default world's starting contracts (wage ≈ 9,750 × (CA/100)^3.4), so a renewal pays
+    /// what an existing player of the same ability earns. Teenagers earn a little less.
+    pub fn market_wage(&self, current_year: u32) -> i64 {
+        let ca = self.current_ability() as f64;
+        let age_mult = if self.age_in_year(current_year) <= 19 { 0.75 } else { 1.0 };
+        let wage = (ca / 100.0).powf(3.4) * 9_750.0 * age_mult;
+        (((wage / 500.0).round() as i64) * 500).max(2_500)
+    }
+
     /// Market-sensitive valuation factoring in ability, age curve, uncertain potential,
     /// contract length, and club reputation.
     pub fn market_value(&self, current_year: u32, club_reputation: u32) -> i64 {

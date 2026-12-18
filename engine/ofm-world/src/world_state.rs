@@ -48,6 +48,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const CUP_COMPETITION_ID: &str = "comp_valoria_cup";
 
+/// Board expectation for a club ranked `rank` (0 = highest reputation) of `n` in its league.
+/// For a 16-club league: 1st–3rd title, 4th–6th continental, 7th–9th top half,
+/// 10th–12th mid-table, 13th–16th avoid relegation.
+fn expectation_for_rank(rank: usize, n: usize) -> BoardExpectation {
+    let pos16 = rank * 16 / n.max(1);
+    match pos16 {
+        0..=2 => BoardExpectation::WinTitle,
+        3..=5 => BoardExpectation::QualifyContinental,
+        6..=8 => BoardExpectation::TopHalf,
+        9..=11 => BoardExpectation::MidTable,
+        _ => BoardExpectation::AvoidRelegation,
+    }
+}
+
+/// Cost of one facility level, as the board charges the user for a training upgrade.
+const FACILITY_UPGRADE_COST: i64 = 3_500_000;
+
 fn default_cup_name() -> String {
     "Valoria FA Cup".to_string()
 }
@@ -1452,12 +1469,12 @@ impl WorldState {
                         + club.staff.head_of_youth as i64;
                     let annual_staff = staff_sum * if tier == 1 { 32_000 } else { 15_000 };
                     let annual_facilities = (club.training_facilities as i64 + club.youth_facilities as i64)
-                        * if tier == 1 { 460_000 } else { 175_000 };
-                    let annual_stadium_ops = club.stadium_capacity as i64 * if tier == 1 { 265 } else { 135 };
+                        * if tier == 1 { 340_000 } else { 130_000 };
+                    let annual_stadium_ops = club.stadium_capacity as i64 * if tier == 1 { 200 } else { 100 };
                     let annual_rev_base = club.finances.broadcast_revenue
                         + club.finances.commercial_revenue
                         + club.finances.season_ticket_revenue;
-                    let annual_admin = annual_rev_base * 15 / 100;
+                    let annual_admin = annual_rev_base * 13 / 100;
                     let md_ops = (annual_staff + annual_facilities + annual_stadium_ops + annual_admin) / rounds;
 
                     club.finances.balance += (md_bcast + md_comm + md_st) - md_wages - md_ops;
@@ -1892,7 +1909,7 @@ impl WorldState {
                 if conf.overall_score < 56 {
                     return Err("The board rejected your training upgrade request — improve board confidence first.".to_string());
                 }
-                let cost = 3_500_000_i64;
+                let cost = FACILITY_UPGRADE_COST;
                 if club.finances.balance < cost + 1_500_000 {
                     return Err("Club cash reserves are too low to safely fund a $3.50M training ground upgrade.".to_string());
                 }
@@ -2000,6 +2017,10 @@ impl WorldState {
         );
         Ok(msg)
     }
+
+    /// Matchday value passed to `run_ai_managerial_market_tick` at season rollover: large enough
+    /// that every open vacancy is filled, and not `2 mod 4`, so no new sackings are evaluated.
+    const SEASON_END_VACANCY_TICK: u32 = 1_000;
 
     /// Autonomous AI managerial merry-go-round executed periodically across all leagues.
     /// Fills open vacancies after 2 matchdays and sacks severely underperforming AI managers.
@@ -3026,11 +3047,92 @@ impl WorldState {
     /// Simulates any remaining scheduled fixtures (including the user's) and advances into
     /// `current_season + 1`. Used by automated CLI soak tests.
     pub fn simulate_entire_season_and_advance(&mut self) -> Result<SeasonHistoryEntry, String> {
+        self.simulate_rest_of_season();
+        self.advance_to_next_season()
+    }
+
+    /// Plays every remaining fixture of the season, the user's included, without rolling over,
+    /// so automated soak tests can read the final tables first.
+    pub fn simulate_rest_of_season(&mut self) {
         if !self.season_complete {
             self.finish_remaining_ai_season_fixtures();
             self.refresh_season_complete_flag();
         }
-        self.advance_to_next_season()
+    }
+
+    /// Season-start board review for every club (S4, S7, S15):
+    /// - the wage budget is set from expected revenue (about two thirds of income), never below
+    ///   the current wage bill plus a little room, so renewals and signings stay possible;
+    /// - the transfer budget is set from cash in the bank, so it recovers after a good season
+    ///   and disappears when the club is in debt;
+    /// - the board expectation comes from the club's reputation rank in its (possibly new) league.
+    fn review_club_budgets_and_expectations(&mut self) {
+        let comps = self.all_competitions();
+        let tier_of: BTreeMap<String, u8> = comps.iter().map(|c| (c.id.clone(), c.tier)).collect();
+        let club_ids: Vec<String> = self.clubs.keys().cloned().collect();
+
+        for cid in &club_ids {
+            let wage_bill = self.club_weekly_wage_bill(cid);
+            let home_games = self
+                .fixtures
+                .iter()
+                .filter(|f| !f.is_knockout && &f.home_club_id == cid)
+                .count()
+                .max(1) as i64;
+            let Some(club) = self.clubs.get_mut(cid) else { continue };
+            let tier = *tier_of.get(&club.league_id).unwrap_or(&1);
+            let ticket_price: i64 = if tier == 1 { 28 } else { 16 };
+            let est_gate = club.stadium_capacity as i64 * 80 / 100 * ticket_price * home_games;
+            let annual_revenue = club.finances.broadcast_revenue
+                + club.finances.commercial_revenue
+                + club.finances.season_ticket_revenue
+                + est_gate;
+            let wage_share = if tier == 1 { 0.66 } else { 0.70 };
+            let affordable = (annual_revenue as f64 * wage_share / 52.0) as i64;
+            let in_debt = club.finances.balance < 0;
+            let floor = if in_debt { wage_bill } else { wage_bill * 105 / 100 };
+            let wage_budget = affordable.max(floor);
+            club.finances.wage_budget_weekly = (wage_budget + 4_999) / 5_000 * 5_000;
+
+            // AI boards reinvest cash beyond a reserve of ~9 months' revenue: facility upgrades
+            // first, the rest into stadium and infrastructure. This keeps money in the world from
+            // piling up season after season. The user's club is left to the user.
+            let reserve = annual_revenue * 3 / 4;
+            if cid != &self.user_club_id && club.finances.balance > reserve {
+                let mut invest = (club.finances.balance - reserve) * 30 / 100;
+                club.finances.balance -= invest;
+                while invest >= FACILITY_UPGRADE_COST
+                    && (club.training_facilities < 20 || club.youth_facilities < 20)
+                {
+                    if club.training_facilities <= club.youth_facilities && club.training_facilities < 20 {
+                        club.training_facilities += 1;
+                    } else {
+                        club.youth_facilities += 1;
+                    }
+                    invest -= FACILITY_UPGRADE_COST;
+                }
+            }
+
+            let cash = club.finances.balance.max(0);
+            club.finances.transfer_budget = (cash * 40 / 100) / 100_000 * 100_000;
+        }
+
+        // Board expectation from reputation rank within each league
+        for comp in &comps {
+            let mut league: Vec<(u32, String)> = self
+                .clubs
+                .values()
+                .filter(|c| c.league_id == comp.id)
+                .map(|c| (c.reputation, c.id.clone()))
+                .collect();
+            league.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let n = league.len().max(1);
+            for (rank, (_, cid)) in league.iter().enumerate() {
+                if let Some(club) = self.clubs.get_mut(cid) {
+                    club.board_expectation = expectation_for_rank(rank, n);
+                }
+            }
+        }
     }
 
     /// Executes full end-of-season rollover into `current_season + 1`:
@@ -3145,9 +3247,6 @@ impl WorldState {
                         club.reputation = club.reputation.saturating_sub(350).max(4000);
                         club.finances.broadcast_revenue =
                             (club.finances.broadcast_revenue as f64 * 0.45) as i64;
-                        club.finances.transfer_budget =
-                            (club.finances.transfer_budget as f64 * 0.65).max(3_000_000.0) as i64;
-                        club.board_expectation = BoardExpectation::WinTitle;
                     }
                 }
                 for cid in &promoted_ids {
@@ -3156,11 +3255,7 @@ impl WorldState {
                         club.reputation = (club.reputation + 450).min(9500);
                         club.finances.broadcast_revenue =
                             (club.finances.broadcast_revenue + 22_000_000).max(34_000_000);
-                        club.finances.transfer_budget += 12_000_000;
                         club.finances.balance += 15_000_000;
-                        club.finances.wage_budget_weekly =
-                            (club.finances.wage_budget_weekly as f64 * 1.35) as i64;
-                        club.board_expectation = BoardExpectation::AvoidRelegation;
                     }
                 }
             }
@@ -3282,12 +3377,21 @@ impl WorldState {
 
         // Track squad depth & GK counts before contract expiry releases so no club becomes unplayable
         let mut squad_depth: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        // S4: and each club's wage bill, so AI renewals stay within the wage budget
+        let mut wage_room: BTreeMap<String, i64> = self
+            .clubs
+            .values()
+            .map(|c| (c.id.clone(), c.finances.wage_budget_weekly))
+            .collect();
         for p in self.players.values() {
             if let Some(ref cid) = p.club_id {
                 let e = squad_depth.entry(cid.clone()).or_insert((0, 0));
                 e.0 += 1;
                 if p.position == ofm_core::Position::GK {
                     e.1 += 1;
+                }
+                if let Some(room) = wage_room.get_mut(cid) {
+                    *room -= p.contract.weekly_wage;
                 }
             }
         }
@@ -3304,10 +3408,23 @@ impl WorldState {
                     let min_keep = if cid == self.user_club_id { 11 } else { 15 };
                     let must_protect = total <= min_keep || (is_gk && gks <= 1);
 
-                    if must_protect || (cid != self.user_club_id && age <= 34 && ca >= avg - 8.0) {
+                    // S4: Renewals pay the market rate for the player's current ability, so an
+                    // academy graduate who becomes a star earns like one. Declining veterans
+                    // accept a cut, but not below 75% of their old wage.
+                    let new_wage = player
+                        .market_wage(new_season)
+                        .max(player.contract.weekly_wage * 75 / 100)
+                        .max(2_500);
+                    let raise = new_wage - player.contract.weekly_wage;
+                    let affordable = wage_room.get(&cid).is_some_and(|room| raise <= *room);
+                    let ai_wants = cid != self.user_club_id && age <= 34 && ca >= avg - 8.0;
+                    if must_protect || (ai_wants && affordable) {
                         // Renew valuable squad member or protect club minimum depth
                         player.contract.expiry_year = new_season + if must_protect { 1 } else if age <= 27 { 3 } else { 2 };
-                        player.contract.weekly_wage = (player.contract.weekly_wage * 104 / 100).max(3_000);
+                        player.contract.weekly_wage = new_wage;
+                        if let Some(room) = wage_room.get_mut(&cid) {
+                            *room -= raise;
+                        }
                     } else {
                         if cid == self.user_club_id {
                             user_released.push(player.name.clone());
@@ -3317,6 +3434,9 @@ impl WorldState {
                             if is_gk {
                                 e.1 = e.1.saturating_sub(1);
                             }
+                        }
+                        if let Some(room) = wage_room.get_mut(&cid) {
+                            *room += player.contract.weekly_wage;
                         }
                         player.club_id = None;
                     }
@@ -3358,8 +3478,10 @@ impl WorldState {
         // Fresh schedules and fresh Valoria FA Cup Round of 32
         self.fixtures =
             Self::build_league_schedules(&self.competitions, &self.clubs, &new_start_date);
-        self.cup_fixtures =
+        let (cup_fixtures, cup_bye_clubs) =
             Self::build_opening_cup_round(new_season, &new_start_date, &self.clubs, self.seed);
+        self.cup_fixtures = cup_fixtures;
+        self.cup_bye_clubs = cup_bye_clubs;
         self.completed_matches.clear();
         self.financial_ledger.clear();
         self.training_log.clear();
@@ -3367,6 +3489,9 @@ impl WorldState {
         self.last_team_meeting_matchday = 0;
         self.last_board_request_matchday = 0;
         self.last_press_conference_matchday = 0;
+        // S14: Appoint new coaches to every AI vacancy still open at season end. Clearing the
+        // list alone would leave the sacked manager silently in charge for the new season.
+        self.run_ai_managerial_market_tick(Self::SEASON_END_VACANCY_TICK);
         self.job_vacancies.clear();
         self.incoming_bids.retain(|b| b.status != IncomingBidStatus::Pending);
         for club in self.clubs.values_mut() {
@@ -3390,6 +3515,23 @@ impl WorldState {
                 }
             }
         }
+        // S13: Free agents still unsigned after a full season leave the game, so the pool
+        // doesn't grow by dozens of players every year. Players released at this rollover
+        // get one season on the market first.
+        let mut stale_free_agents = Vec::new();
+        for p in self.players.values_mut() {
+            if p.club_id.is_some() {
+                p.seasons_unattached = 0;
+            } else if p.seasons_unattached >= 1 {
+                stale_free_agents.push(p.id.clone());
+            } else {
+                p.seasons_unattached = 1;
+            }
+        }
+        for pid in stale_free_agents {
+            self.players.remove(&pid);
+        }
+
         let retire_candidates: Vec<(String, Option<String>, bool)> = self
             .players
             .values()
@@ -3423,6 +3565,9 @@ impl WorldState {
             .retain(|pid, _| existing_players.contains_key(pid));
         self.player_training_focus
             .retain(|pid, _| existing_players.contains_key(pid));
+
+        // S4, S7 & S15: The board reviews every club's budgets and target for the new season.
+        self.review_club_budgets_and_expectations();
 
         // Refresh tactics for every AI club and repair user club's XI if any starter departed/retired
         let club_ids: Vec<String> = self.clubs.keys().cloned().collect();
@@ -3826,7 +3971,12 @@ impl WorldState {
             };
         }
 
-        let min_wage = (player.contract.weekly_wage * 95 / 100).max(2_500);
+        // A player wants the market rate for his ability, but accepts a modest cut from his
+        // current wage if that is higher (e.g. an ageing player past his peak).
+        let market = player.market_wage(year);
+        let min_wage = (market * 95 / 100)
+            .max(player.contract.weekly_wage * 85 / 100)
+            .max(2_500);
         if new_weekly_wage < min_wage {
             return ContractRenewalResponse {
                 accepted: false,
@@ -4014,6 +4164,136 @@ mod tests {
         assert!(!world.season_complete);
         // 4 clubs * 2 youth graduates = +8 players
         assert_eq!(world.players.len(), initial_player_count + 8);
+    }
+
+    /// Plays out a whole season with fixed results: t1_a wins tier 1, t1_b goes down, t2_a goes up.
+    fn complete_season_with_fixed_results(world: &mut WorldState) {
+        for fx in &mut world.fixtures {
+            fx.status = FixtureStatus::Completed;
+            let home_wins = fx.home_club_id == "t1_a" || fx.home_club_id == "t2_a";
+            fx.home_goals = Some(if home_wins { 2 } else { 0 });
+            fx.away_goals = Some(if home_wins { 0 } else { 2 });
+        }
+        while !world.season_complete {
+            for fx in &mut world.cup_fixtures {
+                if fx.status != FixtureStatus::Completed {
+                    fx.status = FixtureStatus::Completed;
+                    fx.home_goals = Some(1);
+                    fx.away_goals = Some(0);
+                }
+            }
+            world.progress_cup_if_round_complete();
+            world.refresh_season_complete_flag();
+        }
+    }
+
+    fn two_tier_world() -> WorldState {
+        let comp = |id: &str, tier: u8, promotion: u8, relegation: u8| Competition {
+            id: id.to_string(),
+            name: format!("Tier {tier}"),
+            country: "Valoria".to_string(),
+            tier,
+            promotion_spots: promotion,
+            continental_spots: 0,
+            relegation_spots: relegation,
+            tie_breakers: vec![TieBreaker::GoalDifference, TieBreaker::GoalsFor],
+            current_season: 2026,
+        };
+        let clubs = vec![
+            make_test_club("t1_a", "Alpha FC", "t1", 8000),
+            make_test_club("t1_b", "Beta FC", "t1", 7200),
+            make_test_club("t2_a", "Gamma United", "t2", 6200),
+            make_test_club("t2_b", "Delta City", "t2", 5500),
+        ];
+        let mut rng = DeterministicRng::from_seed(123);
+        let mut players = Vec::new();
+        for c in &clubs {
+            players.append(&mut generate_youth_intake_for_club(c, 2026, 16, &[], &mut rng));
+        }
+        WorldState::new_with_competitions(
+            "Test Pyramid".to_string(),
+            "2026-08-08".to_string(),
+            vec![comp("t1", 1, 0, 1), comp("t2", 2, 1, 0)],
+            clubs,
+            players,
+            "t1_a".to_string(),
+            42,
+        )
+    }
+
+    #[test]
+    fn rollover_fills_vacancies_retires_stale_free_agents_and_reviews_boards() {
+        let mut world = two_tier_world();
+
+        // S14: an AI club whose manager was sacked late in the season
+        world.job_vacancies.push(JobVacancy {
+            club_id: "t2_b".to_string(),
+            club_name: "Delta City".to_string(),
+            league_name: "Tier 2".to_string(),
+            tier: 2,
+            club_reputation: 5500,
+            league_position: 2,
+            board_expectation: "Mid-Table".to_string(),
+            transfer_budget: 0,
+            opened_date: world.current_date.clone(),
+            opened_matchday: 30,
+            reason: "Sacked".to_string(),
+        });
+
+        // S13: one free agent released this summer, one already unsigned for a season
+        let mut ids = world.players.keys().cloned();
+        let fresh_fa = ids.next().unwrap();
+        let stale_fa = ids.next().unwrap();
+        for (pid, seasons) in [(&fresh_fa, 0), (&stale_fa, 1)] {
+            let p = world.players.get_mut(pid).unwrap();
+            p.club_id = None;
+            p.seasons_unattached = seasons;
+        }
+
+        // S4: a club in debt and a club with a large cash pile
+        world.clubs.get_mut("t1_b").unwrap().finances.balance = -5_000_000;
+        world.clubs.get_mut("t2_a").unwrap().finances.balance = 200_000_000;
+
+        complete_season_with_fixed_results(&mut world);
+        world.advance_to_next_season().expect("rollover succeeds");
+
+        // S14: the sacked manager is replaced, not silently reinstated
+        assert!(world.job_vacancies.is_empty());
+        assert_ne!(world.clubs["t2_b"].manager.name, "Test Boss");
+
+        // S13
+        assert_eq!(world.players[&fresh_fa].seasons_unattached, 1);
+        assert!(!world.players.contains_key(&stale_fa));
+
+        // S15: expectations follow reputation rank in the new leagues
+        // t1: Alpha (8000) and promoted Gamma (6650); t2: relegated Beta (6850) and Delta (5500)
+        assert_eq!(world.clubs["t2_a"].league_id, "t1");
+        assert_eq!(world.clubs["t1_b"].league_id, "t2");
+        assert_eq!(world.clubs["t1_a"].board_expectation, BoardExpectation::WinTitle);
+        assert_eq!(world.clubs["t2_a"].board_expectation, BoardExpectation::TopHalf);
+        assert_eq!(world.clubs["t1_b"].board_expectation, BoardExpectation::WinTitle);
+        assert_eq!(world.clubs["t2_b"].board_expectation, BoardExpectation::TopHalf);
+
+        // S4: every club can afford its squad; transfer budgets follow cash
+        for cid in ["t1_a", "t1_b", "t2_a", "t2_b"] {
+            let c = &world.clubs[cid];
+            assert!(c.finances.wage_budget_weekly >= world.club_weekly_wage_bill(cid), "{cid}");
+        }
+        assert_eq!(world.clubs["t1_b"].finances.transfer_budget, 0);
+        assert!(world.clubs["t2_a"].finances.transfer_budget > 10_000_000);
+        // ...and the cash-rich AI club reinvested part of its surplus
+        assert!(world.clubs["t2_a"].finances.balance < 200_000_000);
+    }
+
+    #[test]
+    fn expectation_follows_reputation_rank() {
+        let labels: Vec<BoardExpectation> = (0..16).map(|r| expectation_for_rank(r, 16)).collect();
+        assert_eq!(labels[0], BoardExpectation::WinTitle);
+        assert_eq!(labels[3], BoardExpectation::QualifyContinental);
+        assert_eq!(labels[6], BoardExpectation::TopHalf);
+        assert_eq!(labels[9], BoardExpectation::MidTable);
+        assert_eq!(labels[15], BoardExpectation::AvoidRelegation);
+        assert_eq!(expectation_for_rank(0, 1), BoardExpectation::WinTitle);
     }
 
     #[test]

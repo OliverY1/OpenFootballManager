@@ -1031,7 +1031,9 @@ impl BridgeState {
                     return Err("Live tactics must define exactly 11 slots.".to_string());
                 }
                 session.engine.apply_tactics(session.user_side, new_tactics);
-                Ok(json!({ "ok": true }))
+                // Return what the engine is actually playing, with substitutes in their slots
+                let applied = session.engine.team_tactics(session.user_side);
+                Ok(json!({ "ok": true, "tactics": applied }))
             }
 
             "match_team_talk" => {

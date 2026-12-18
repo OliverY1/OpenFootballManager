@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **CI build**: the season rollover didn't compile after the cup-bye change, and with a non-power-of-two club count it also dropped the clubs that get a first-round bye.
+- **Home and away runs**: the second half of the season now starts from first-half round 2, so no club plays more than two home or two away games in a row, at any league size (the halfway point used to give some clubs three).
+- **Season economy** (S4, S7):
+  - Renewals now pay the market rate for a player's current ability. Before, they added 4% to the old wage, so academy graduates who became stars stayed on their youth wages.
+  - AI clubs only renew players they can afford within their wage budget.
+  - Every season the board sets each club's wage budget from expected revenue and its transfer budget from cash in the bank, so budgets recover after a good season and dry up in debt.
+  - Operating costs were lowered (clubs lost about $100M a season between them), and AI clubs with large cash piles reinvest part of the surplus in facilities. Over an 8-season soak, money now grows a few percent a year, and clubs stay within their wage budgets.
+- **Free agents** (S13): players unsigned for a full season leave the game, so the free-agent pool stays at 40–80 players instead of growing every year.
+- **Sacked managers** (S14): AI clubs whose manager was sacked late in the season appoint a new one at season end instead of silently keeping the old one.
+- **Board expectations** (S15): they are now set every season from the club's reputation rank in its league, so promoted and relegated clubs get sensible targets.
+- **Match statistics** (M1–M7):
+  - Failed dribbles are counted (dribble success was always 100%).
+  - Loose-ball recoveries are counted (they were almost always 0).
+  - Defenders head aerial balls clear in their own third and clear first-time under pressure, so clearances are counted.
+  - Only passes cut out while moving count as interceptions (about 47 per team before).
+  - A shot is on target only if its actual flight path, including swerve and wind, would score. Keepers only save, and are only credited with, shots that were going in, so saves can no longer exceed the opponent's shots on target.
+  - Goals from deflections or passes log a shot.
+  - Offside passes, and passes collected again by their own kicker, count as unsuccessful passes.
+- **Passing**: the intended receiver now runs to meet a pass, and the passer no longer chases his own pass. That chase used to account for about a third of all "completed" passes. A set-piece taker can no longer collect his own kick.
+- **Match rules** (M8–M13):
+  - A penalty awarded at the end of a half is taken before the whistle.
+  - Offside is judged on rebounds off the keeper, a block or the woodwork.
+  - Keepers handle the ball only inside their own box and not from a teammate's back-pass. Elsewhere they play it with their feet and can be tackled.
+  - Live tactics changes keep substitutions and respect which player is in which slot.
+  - A team without eleven fit players is completed with trialists instead of crashing the engine.
+  - A coin toss decides who kicks first in a shootout. Keepers can take a kick, and the side with more players reduces its list to match.
+  - Stamina recovery no longer lowers fresh players to 95%.
+  - "Show onto weaker foot" uses the carrier's actual preferred foot.
+
+### Changed
+- **Match engine calibration** (M15–M17), measured over 1,000 matches:
+  - Goals per match: 2.9.
+  - Goals per xG: 0.9.
+  - Pass accuracy: 78%.
+  - Dribble success: 48%.
+  - Evenly matched games end 44% home win / 28% draw / 28% away win.
+  - Last-place clubs now get 10–20 points from 30 games (was 4–12).
+- **Calibration check** (M19): `research/validate_simulation.py` uses tighter bands, checks interceptions, clearances, recoveries, dribble success and goals per xG, and fails on impossible statistics (saves above the opponent's shots on target, dribbles won above attempts, possession not adding up to 100%). The tactical A/B checks run 100 matches each, so the strong-versus-weak check no longer fails by chance.
+- `ofm-cli benchmark` reports interceptions, clearances, recoveries, dribbles, saves and invariant violations. `ofm-cli soak` reports total money, clubs over their wage budget, free agents, transfers per season, the wage bill and champion and last-place points.
+
 ## [1.0.1] - 2026-12-18
 
 ### Added

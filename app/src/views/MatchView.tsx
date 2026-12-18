@@ -899,7 +899,10 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
     const next: TeamTactics = { ...tactics, instructions: { ...tactics.instructions, [key]: val } };
     setTactics(next);
     try {
-      await rpc('match_set_tactics', { tactics: next });
+      // The engine answers with the tactics it applied, including substitutes in their slots,
+      // so later touchline changes don't send an outdated lineup.
+      const res = await rpc<{ ok: boolean; tactics?: TeamTactics }>('match_set_tactics', { tactics: next });
+      if (res.tactics) setTactics(res.tactics);
       setTacMsg({ ok: true, text: `Touchline change: ${prettyEnum(key)} → ${prettyEnum(val)}` });
     } catch (e: any) {
       setTactics(prev);

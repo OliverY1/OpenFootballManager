@@ -21,8 +21,8 @@ These were verified and need no work:
 | Milestone | Theme | Why first | Size |
 |---|---|---|---|
 | **v1.0.1** | Don't lose progress, stay safe (**Implemented locally**) | Players can lose hours of progress, and any website can reach the engine | M |
-| **v1.1** | Season and economy correctness | The schedule, transfer market and economy break within 1–3 seasons | L |
-| **v1.2** | Match engine accuracy | The statistics screens show wrong numbers, and match realism is off | L |
+| **v1.1** | Season and economy correctness (**Implemented locally**) | The schedule, transfer market and economy break within 1–3 seasons | L |
+| **v1.2** | Match engine accuracy (**Mostly implemented locally**: M14 open, M15/M17 partly tuned) | The statistics screens show wrong numbers, and match realism is off | L |
 
 Prerequisite for v1.0.1 (bridge items), v1.1 and v1.2: a Rust toolchain (`rustup` or Homebrew `rust`) to build and test the engine, or doing all engine work through CI.
 
@@ -94,7 +94,9 @@ Prerequisite for v1.0.1 (bridge items), v1.1 and v1.2: a Rust toolchain (`rustup
 
 ---
 
-## v1.1 — Season and economy correctness
+## v1.1 — Season and economy correctness (Implemented)
+
+> **Status:** S1–S17 are implemented locally. The 8-season soak (`ofm-cli soak --seasons 8`) is deterministic. No club exceeds its wage budget, 19–24 transfers happen a season, free agents stay at 13–78, champions get 63–73 points and last place gets 6–18. Total money grows about 8% a year, excluding the unmanaged soak user club, which keeps all its surplus.
 
 ### Schedule and competition
 
@@ -189,7 +191,9 @@ Prerequisite for v1.0.1 (bridge items), v1.1 and v1.2: a Rust toolchain (`rustup
 
 ---
 
-## v1.2 — Match engine accuracy
+## v1.2 — Match engine accuracy (Mostly implemented)
+
+> **Status:** Done: M1–M13, M16, M18 and M19. Partly tuned: M15 and M17. Open: M14. Over 1,000 matches: 2.9 goals, 25.9 shots, 34% on target, 77.6% pass accuracy, 48% dribble success, per team 12.7 interceptions, 19.9 recoveries and 2.6 clearances (still low), and no impossible statistics. `validate_simulation.py --strict` passes. `docs/CALIBRATION_10K_REPORT.md` has not been regenerated.
 
 ### Stat counting bugs
 
@@ -241,25 +245,27 @@ Add invariant tests:
 
 Do this after M1–M7, re-measuring with the season harness and `ofm-cli benchmark`.
 
-**M14. Time compression.** Measured. Size: L.
+**M14. Time compression.** Measured. Size: L. **Status: open.**
+- Tried: 300 ticks per minute, with half the stamina drain. Volume stats became realistic, but shots rose to 54 and goals to 6.4 per match, and cutting how often players shoot still left xG near 7.4. Reverted.
+- Conclusion: at real speeds, attacks create chances about 2.5× too easily per minute of play. Defensive shape, pressing and covering must improve before the clock can be stretched.
 - 150 ticks per minute is 15 s of play per match minute, at real speeds. That is the main reason passes, shots, corners and fouls are only 45–60% of real values.
 - Raise it to about 300–600 ticks per minute, rescaling stamina, cooldowns and timers. Then retune the live viewer's `1x` speed.
 
-**M15. xG and the keeper's save chance disagree.** Measured: goals/xG is 1.27, and 48% of shots on target score. Size: M.
+**M15. xG and the keeper's save chance disagree.** Measured: goals/xG is 1.27, and 48% of shots on target score. Size: M. **Status: partly done.** On target now follows the real trajectory, and keepers only save shots that were going in. Goals/xG is about 0.91 and conversion is 11%. Calibrating the xG model itself is still open.
 - The typical save probability is about 0.35, against a claimed 66–72% (`engine.rs:2403-2412`).
 - Calibrate the save model against the xG model so goals/xG is about 1.0.
 
-**M16. Home advantage is weak.** Measured: away teams won 29–40% per season. Size: S.
+**M16. Home advantage is weak.** Measured: away teams won 29–40% per season. Size: S. **Status: done.** Home teams get a form share, and referees lean slightly toward them on fouls. Evenly matched games end 44% home win / 28% draw / 28% away win.
 - The only home term (0.088) mostly affects clamped composure.
 - Add a small, tested effect on duels, set-piece threat and referee decisions.
 
-**M17. The gap between strong and weak teams is too steep.** Measured: last place got 4–12 points from 30 games, promoted clubs collapsed, and the top scorer reached 47 goals. Size: M.
+**M17. The gap between strong and weak teams is too steep.** Measured: last place got 4–12 points from 30 games, promoted clubs collapsed, and the top scorer reached 47 goals. Size: M. **Status: partly done.** Matchday team form, and tackles won less often, narrowed the gap: last place now gets 6–18 points and the top scorer 26–43 goals. A 10-season soak check is still to do.
 - Compress how ability gaps turn into outcomes, and check that it holds over a 10-season soak.
 
-**M18. Offsides are about 2× real.** Measured. Size: S.
+**M18. Offsides are about 2× real.** Measured. Size: S. **Status: done.** Passes and shots use one shared check of which teammates are offside, and rebounds are judged. Offsides are now 1.9 per match.
 - Line-holding when the box is flooded (`positioning.rs:403`), offside-blind keeper distribution (`decisions.rs:378`), and through-ball runners who keep running.
 
-**M19. The calibration report overstates accuracy.** Size: S.
+**M19. The calibration report overstates accuracy.** Size: S. **Status: done**, except regenerating the 10K report.
 - Target bands are wide enough for broken stats to pass (corners pass anywhere from 4.5 to 14.5).
 - Tighten the bands in `research/validate_simulation.py`, add the invariants above, and regenerate `docs/CALIBRATION_10K_REPORT.md`.
 

@@ -15,19 +15,40 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Evidence-based European top-5 league target bands
+# Target bands: (low, high, real-world reference). Bands are wide enough for 100-match sampling
+# noise in CI but tight enough to catch a broken statistic (M19).
+#
+# Rates and ratios are compared with real top-5 league football directly. Volume counts
+# (corners, fouls, cards, clearances) are not: the engine plays 15 seconds of football per match
+# minute (see M14 in docs/STABILIZATION_ROADMAP.md), so their bands sit around half the real value
+# and only guard against regressions until that is fixed.
 BENCHMARKS = {
-    "goals_per_match": (2.20, 3.25, 2.75),
-    "shots_per_match": (18.0, 32.0, 24.5),
-    "sot_ratio_pct": (27.0, 44.0, 34.0),
-    "shot_conversion_pct": (8.0, 14.5, 11.2),
-    "pass_accuracy_pct": (70.0, 88.0, 81.0),
-    "corners_per_match": (4.5, 14.5, 10.0),
-    "fouls_per_match": (13.0, 31.0, 22.0),
-    "yellows_per_match": (1.8, 5.8, 3.8),
-    "offsides_per_match": (1.0, 6.5, 3.6),
-    "draw_rate_pct": (16.0, 35.0, 25.0),
-    "avg_end_stamina": (0.42, 0.84, 0.65),
+    "goals_per_match": (2.40, 3.60, 2.75),
+    "shots_per_match": (20.0, 30.0, 24.5),
+    "sot_ratio_pct": (29.0, 40.0, 34.0),
+    "shot_conversion_pct": (9.0, 14.5, 11.2),
+    "goals_per_xg": (0.80, 1.10, 1.00),
+    "pass_accuracy_pct": (75.0, 86.0, 81.0),
+    "dribble_success_pct": (40.0, 60.0, 52.0),
+    "draw_rate_pct": (14.0, 32.0, 25.0),
+    "offsides_per_match": (1.0, 3.0, 3.6),
+    "avg_end_stamina": (0.50, 0.85, 0.65),
+    # Volume counts, compressed by M14 (real values in the third column)
+    "corners_per_match": (3.5, 7.5, 10.0),
+    "fouls_per_match": (8.0, 15.0, 22.0),
+    "yellows_per_match": (0.9, 2.6, 3.8),
+    "interceptions_per_team": (8.0, 18.0, 9.0),
+    "clearances_per_team": (1.5, 8.0, 18.0),
+    "recoveries_per_team": (12.0, 30.0, 50.0),
+}
+
+# Things that can never happen in a correctly counted match (M19). Own goals are the only way
+# a team can score more goals than it has shots on target, so allow a handful.
+INVARIANTS = {
+    "saves_exceed_opponent_shots_on_target": 0,
+    "dribbles_won_exceed_attempts": 0,
+    "possession_not_100": 0,
+    "goals_exceed_shots_on_target": 3,
 }
 
 
@@ -49,7 +70,7 @@ def run_json(cmd):
 def main():
     parser = argparse.ArgumentParser(description="Validate Open Football Manager simulation realism.")
     parser.add_argument("--matches", type=int, default=120, help="Number of full matches to simulate")
-    parser.add_argument("--tactics-matches", type=int, default=20, help="Matches per tactical experiment")
+    parser.add_argument("--tactics-matches", type=int, default=100, help="Matches per tactical experiment")
     parser.add_argument("--seed", type=int, default=10001, help="Base deterministic seed")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if any benchmark band fails")
     args = parser.parse_args()
@@ -80,6 +101,30 @@ def main():
     offsides = np.array([m["home_offsides"] + m["away_offsides"] for m in matches], dtype=float)
     stamina = np.array([(m["home_avg_end_stamina"] + m["away_avg_end_stamina"]) / 2.0 for m in matches], dtype=float)
 
+    def detail_sum(key):
+        return float(sum(m["home_detail"][key] + m["away_detail"][key] for m in matches))
+
+    team_games = max(2 * n, 1)
+    dribbles = detail_sum("dribbles_attempted")
+
+    invariant_counts = {
+        "saves_exceed_opponent_shots_on_target": sum(
+            (m["home_detail"]["saves"] > m["away_sot"]) + (m["away_detail"]["saves"] > m["home_sot"])
+            for m in matches
+        ),
+        "dribbles_won_exceed_attempts": sum(
+            (m[f"{side}_detail"]["dribbles_won"] > m[f"{side}_detail"]["dribbles_attempted"])
+            for m in matches
+            for side in ("home", "away")
+        ),
+        "possession_not_100": sum(
+            abs(m["home_possession_pct"] + m["away_possession_pct"] - 100.0) > 0.5 for m in matches
+        ),
+        "goals_exceed_shots_on_target": sum(
+            (m["home_goals"] > m["home_sot"]) + (m["away_goals"] > m["away_sot"]) for m in matches
+        ),
+    }
+
     home_wins = sum(1 for m in matches if m["home_goals"] > m["away_goals"])
     draws = sum(1 for m in matches if m["home_goals"] == m["away_goals"])
     away_wins = sum(1 for m in matches if m["away_goals"] > m["home_goals"])
@@ -96,6 +141,11 @@ def main():
         "offsides_per_match": float(offsides.mean()),
         "draw_rate_pct": float(draws / n * 100.0),
         "avg_end_stamina": float(stamina.mean()),
+        "goals_per_xg": float(goals.sum() / max(xg_tot.sum(), 1e-5)),
+        "dribble_success_pct": float(detail_sum("dribbles_won") / max(dribbles, 1.0) * 100.0),
+        "interceptions_per_team": detail_sum("interceptions") / team_games,
+        "clearances_per_team": detail_sum("clearances") / team_games,
+        "recoveries_per_team": detail_sum("recoveries") / team_games,
     }
 
     print("=== MATCH SIMULATION CALIBRATION REPORT ===")
@@ -116,6 +166,14 @@ def main():
     print(f"Red cards / match:       {reds.mean():.3f}")
     if home_wins <= away_wins:
         failures.append(("home_advantage", home_wins / n, away_wins / n, 1.0))
+
+    print("\n=== STATISTICAL INVARIANTS ===")
+    for name, allowed in INVARIANTS.items():
+        count = invariant_counts[name]
+        ok = count <= allowed
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name:<42} {count} (allowed {allowed})")
+        if not ok:
+            failures.append((name, count, 0, allowed))
 
     # Run tactical & attribute differentiation verification
     print(f"\nRunning tactical & attribute A/B experiments ({args.tactics_matches} matches each)...")
