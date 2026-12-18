@@ -5,6 +5,7 @@ Cargo.lock
 # Desktop UI build artifacts
 app/node_modules/
 app/dist/
+app/release/
 
 # Godot 4 generated files
 client/.godot/

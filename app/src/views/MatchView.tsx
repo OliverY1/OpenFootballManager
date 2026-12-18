@@ -73,7 +73,7 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
   const [hasGoalReplay, setHasGoalReplay] = useState<boolean>(false);
   const [zoom, setZoom] = useState<number>(1.0);
   const [broadcast25d, setBroadcast25d] = useState<boolean>(true);
-  const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(false);
   const [showNames, setShowNames] = useState<boolean>(true);
   const [showStamina, setShowStamina] = useState<boolean>(true);
   const [showLines, setShowLines] = useState<boolean>(false);
@@ -122,6 +122,14 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
   useEffect(() => {
     audioRef.current?.setEnabled(audioEnabled);
   }, [audioEnabled]);
+
+  useEffect(() => {
+    audioRef.current?.setMatchActive(isPlaying && !snap.is_finished && !isReplaying);
+  }, [isPlaying, snap.is_finished, isReplaying]);
+
+  useEffect(() => {
+    audioRef.current?.setPlaybackSpeed(speed);
+  }, [speed]);
 
   // Spacebar toggles Play / Pause cleanly during live match
   useEffect(() => {
@@ -1213,12 +1221,16 @@ export const MatchView: React.FC<MatchViewProps> = ({ initData, onFinished }) =>
                 onClick={() => {
                   const next = !audioEnabled;
                   setAudioEnabled(next);
-                  if (next) audioRef.current?.ensureStarted();
+                  if (next) {
+                    audioRef.current?.setEnabled(true);
+                    audioRef.current?.setMatchActive(isPlaying && !snap.is_finished && !isReplaying);
+                  }
                 }}
                 className="ofm-btn py-1 px-2 text-[11px]"
-                title="Toggle Dynamic Stadium Audio"
+                title={audioEnabled ? 'Mute Stadium Audio' : 'Enable Stadium Audio (Off by default)'}
               >
                 {audioEnabled ? <Volume2 className="w-3.5 h-3.5 text-[#5ce09e]" /> : <VolumeX className="w-3.5 h-3.5 text-[#848d9e]" />}
+                <span>{audioEnabled ? 'Sound On' : 'Sound Off'}</span>
               </button>
               <label className="inline-flex items-center gap-1 cursor-pointer">
                 <input type="checkbox" checked={showNames} onChange={(e) => setShowNames(e.target.checked)} />

@@ -19,7 +19,7 @@
 ### Live 2.5D Spatial Match Engine (`ofm-match`, `ofm-tactics`)
 - **22 Autonomous Players & 3D Ball Physics**: Continuous 10 Hz physics (`dt = 0.1s`, `150` ticks per match minute — 15 real seconds = 1 game minute at true `1x` speed, with `1x`–`32x` playback speeds), acceleration/deceleration, turning inertia, stamina/fatigue curves, 3D Magnus curve/spin, wind drift, pitch surface wetness, and collision ordering that evaluates goalkeeper dives and blocks before goal-line checks.
 - **Tactical Intelligence**: 7 formations (`4-3-3`, `4-2-3-1`, `4-4-2`, `3-5-2`, `4-1-4-1`, `5-3-2`, `3-4-3`), asymmetric In-Possession vs Out-of-Possession shapes, 18 behavioral roles (`SweeperKeeper`, `InvertedFullBack`, `BallPlayingDefender`, `DeepLyingPlaymaker`, `Mezzala`, `InsideForward`, `TargetForward`, etc.), Opposition Instructions, Set-Piece routines, and `offside_trap`.
-- **Broadcast Presentation & Procedural Audio**: Toggleable **2.5D Stadium** vs **2D Top-Down** perspective with stadium surrounds, floodlights, LED hoardings, dugouts, running stride kinematics, Highlight Modes (Full / Extended / Key), instant 0.65× goal replays, touchline team talks, live substitutions, and a zero-asset **Web Audio API** stadium soundscape.
+- **Broadcast Presentation & Optional Stadium Audio**: Toggleable **2.5D Stadium** vs **2D Top-Down** perspective with stadium surrounds, floodlights, LED hoardings, dugouts, running stride kinematics, Highlight Modes (Full / Extended / Key), instant 0.65× goal replays, touchline team talks, live substitutions, and an optional zero-asset **Web Audio API** stadium soundscape (muted by default, toggleable in-match with synthesized stadium reverb, organic crowd ambience, and speed-aware SFX).
 - **Full Football Rules**: Kickoffs, throw-ins, goal kicks, corners, free kicks with 4-man walls, penalties, offside detection at pass release, fouls, yellow/red cards, dynamic stoppage time, knockout **Extra Time**, and attribute-driven **Penalty Shootouts**.
 
 ### Deep Football Management World (`ofm-world`, `ofm-ai`, `ofm-analytics`)
@@ -65,7 +65,20 @@ SQLite is bundled directly into the Rust binary via `rusqlite` — no system SQL
 
 ## Quick Start
 
-### 1. Build the Rust Engine & Desktop Client
+### Option A: Download Standalone Linux App (`.AppImage`)
+
+Download `Open-Football-Manager-1.0.0-linux-x86_64.AppImage` from the [GitHub Releases](https://github.com/OliverY1/OpenFootballManager/releases/tag/v1.0.0) page (bundles the Rust simulation engine, world data, and desktop client in a single file — no Rust or Node.js required):
+
+```bash
+chmod +x Open-Football-Manager-1.0.0-linux-x86_64.AppImage
+./Open-Football-Manager-1.0.0-linux-x86_64.AppImage
+```
+
+Saves and preferences are stored automatically in `~/.config/Open Football Manager/saves/` (or your chosen Google Drive folder).
+
+### Option B: Build from Source
+
+#### 1. Build the Rust Engine & Desktop Client
 
 ```bash
 chmod +x scripts/*.sh
@@ -73,10 +86,16 @@ chmod +x scripts/*.sh
 cd app && npm install && npm run build && cd ..
 ```
 
-### 2. Launch Open Football Manager
+#### 2. Launch Open Football Manager
 
 ```bash
 ./scripts/run_game.sh
+```
+
+Or build your own standalone Linux `.AppImage`:
+
+```bash
+./scripts/package_linux.sh
 ```
 
 The Electron desktop app automatically spawns and supervises the compiled Rust `ofm-bridge` engine on `127.0.0.1:47890` (override with `OFM_BRIDGE_PORT=<port>`).

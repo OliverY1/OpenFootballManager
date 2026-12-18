@@ -8,7 +8,19 @@ const gdrive = require('./gdrive.cjs');
 const parsedPort = parseInt(process.env.OFM_BRIDGE_PORT || '47890', 10);
 const BRIDGE_PORT =
   Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535 ? parsedPort : 47890;
-const REPO_ROOT = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '..', '..');
+const DEV_REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+app.setName('Open Football Manager');
+
+function getDataDir() {
+  return app.isPackaged ? path.join(process.resourcesPath, 'data') : path.join(DEV_REPO_ROOT, 'data');
+}
+
+function getSavesDir() {
+  const dir = app.isPackaged ? path.join(app.getPath('userData'), 'saves') : path.join(DEV_REPO_ROOT, 'saves');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
 
 let bridgeProcess = null;
 let mainWindow = null;
@@ -27,10 +39,13 @@ function killBridge() {
 function findBridgeBinary() {
   const ext = process.platform === 'win32' ? '.exe' : '';
   const candidates = app.isPackaged
-    ? [path.join(process.resourcesPath, `ofm-bridge${ext}`)]
+    ? [
+        path.join(process.resourcesPath, 'bin', `ofm-bridge${ext}`),
+        path.join(process.resourcesPath, `ofm-bridge${ext}`),
+      ]
     : [
-        path.join(REPO_ROOT, 'target', 'release', `ofm-bridge${ext}`),
-        path.join(REPO_ROOT, 'target', 'debug', `ofm-bridge${ext}`),
+        path.join(DEV_REPO_ROOT, 'target', 'release', `ofm-bridge${ext}`),
+        path.join(DEV_REPO_ROOT, 'target', 'debug', `ofm-bridge${ext}`),
       ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
@@ -77,6 +92,8 @@ async function ensureBridgeRunning() {
     return false;
   }
 
+  const dataDir = getDataDir();
+  const savesDir = getSavesDir();
   let spawnFailed = false;
   bridgeProcess = spawn(
     bin,
@@ -84,12 +101,12 @@ async function ensureBridgeRunning() {
       '--port',
       String(BRIDGE_PORT),
       '--data-dir',
-      path.join(REPO_ROOT, 'data'),
+      dataDir,
       '--saves-dir',
-      path.join(REPO_ROOT, 'saves'),
+      savesDir,
     ],
     {
-      cwd: REPO_ROOT,
+      cwd: savesDir,
       stdio: ['ignore', 'pipe', 'pipe'],
     }
   );
@@ -168,7 +185,7 @@ if (!gotSingleLock) {
   });
 
   app.whenReady().then(() => {
-    const savesDir = path.join(REPO_ROOT, 'saves');
+    const savesDir = getSavesDir();
     const focusMainWindow = () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (mainWindow.isMinimized()) mainWindow.restore();

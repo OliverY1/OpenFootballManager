@@ -3,12 +3,17 @@
   "version": "1.0.0",
   "private": true,
   "description": "Open Football Manager v1.0.0 — Open-Source Deterministic Football Management Simulation",
+  "author": "Open Football Manager Contributors",
+  "license": "MIT",
+  "homepage": "https://github.com/OliverY1/OpenFootballManager",
   "main": "electron/main.cjs",
+  "desktopName": "open-football-manager.desktop",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "desktop": "vite build && electron ."
+    "desktop": "vite build && electron .",
+    "dist:linux": "npm run build && electron-builder --linux AppImage"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",
@@ -21,8 +26,54 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^35.0.0",
+    "electron-builder": "^26.0.12",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"
+  },
+  "build": {
+    "appId": "org.openfootballmanager.app",
+    "productName": "Open Football Manager",
+    "artifactName": "Open-Football-Manager-${version}-linux-${arch}.${ext}",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../target/release/ofm-bridge",
+        "to": "bin/ofm-bridge"
+      },
+      {
+        "from": "../data",
+        "to": "data"
+      }
+    ],
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "electron/icon.png",
+      "category": "Game",
+      "syncDesktopName": true,
+      "synopsis": "Open-Source Deterministic Football Management Simulation",
+      "desktop": {
+        "entry": {
+          "Name": "Open Football Manager",
+          "Comment": "Open-Source Deterministic Football Management Simulation",
+          "Categories": "Game;Simulation;SportsGame;"
+        }
+      }
+    }
   }
 }
