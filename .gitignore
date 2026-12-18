@@ -17,6 +17,9 @@ saves/
 *.db
 *.db-wal
 *.db-shm
+.gdrive_config.json
+.gdrive_auth.json
+.ofm_prefs.json
 
 # Python caches & virtualenvs
 __pycache__/
